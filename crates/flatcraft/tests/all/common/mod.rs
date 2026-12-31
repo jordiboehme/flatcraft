@@ -1,5 +1,7 @@
 //! Helpers shared by the window tests.
 
+pub mod cards;
+pub mod earlier_jobs;
 pub mod held;
 pub mod jobs;
 pub mod last_good;
@@ -111,12 +113,16 @@ pub fn harness_sized(
     max_steps: u64,
     setup: impl FnOnce(FlatCraftApp) -> FlatCraftApp,
 ) -> AppHarness {
+    let watch = cards::Watch::default();
+    let cards = watch.started();
     let mut h = Harness::builder()
         .with_size(size)
         .with_max_steps(max_steps)
         .with_context_setup(fonts::install)
         .build_ui_state(
-            |ui, app: &mut Option<FlatCraftApp>| {
+            move |ui, app: &mut Option<FlatCraftApp>| {
+                // Checks the hover cards when the window is dropped.
+                let _ = &watch;
                 if let Some(app) = app {
                     ui::shell(ui, app);
                 }
@@ -124,6 +130,7 @@ pub fn harness_sized(
             None,
         );
     let ctx = h.ctx.clone();
+    cards.on(&ctx);
     fonts::install(&ctx);
     OutputLog::of(&ctx);
     // Home's pictures are drawn within the frame: a worker that finishes
@@ -212,8 +219,8 @@ pub fn settle(h: &mut AppHarness) {
 /// check, the Offset card's preview, the bridge preview, the handwriting,
 /// the check and the sample of a handwriting model, Home's pictures,
 /// the clipboard worker, the look for the last save folder, the reads of
-/// the stored jobs in Recent, the look for the project file of a job in
-/// the Journal and the pictures of jobs. Each one asks for a frame when it ends (the
+/// the stored jobs in Recent, the writes and checks of the cut list, the look for the project file of a job in
+/// the Journal, the pictures of jobs and the reads of the earlier cuts. Each one asks for a frame when it ends (the
 /// clipboard worker not for a look that found the same), and the window
 /// takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
@@ -225,6 +232,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("simulation", app.ui.cut.sim.busy()),
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
+        ("look into files", app.ui.import_ask.looking()),
         ("send", app.sends.busy()),
         ("save file", app.file_save.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
@@ -232,15 +240,23 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("stencil check", app.ui.prepare.stencil_check.busy()),
         ("offset preview", app.ui.prepare.offset_preview.busy()),
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
+        ("shape preview", app.ui.prepare.shape_preview.busy()),
+        ("group saving", app.ui.prepare.group_saving.busy()),
         ("handwriting", app.ui.prepare.handwriting.worker.busy()),
-        ("own handwriting", app.ui.settings.handwriting.busy()),
+        (
+            "own handwriting",
+            app.ui.settings.handwriting.checking() || app.ui.hand_samples.busy(),
+        ),
         ("home pictures", app.ui.home.busy()),
         ("clipboard", app.sysclip.busy()),
         ("save folder", app.ui.start_check.looking()),
         ("stored jobs", app.ui.jobs.kept.looking()),
+        ("cut list", app.ui.jobs.cut.busy()),
+        ("cut together", app.ui.jobs.together.busy()),
         ("run again", app.ui.jobs.running_again.is_some()),
         ("journal files", app.ui.journal.looks_for_files()),
         ("job pictures", reads_job_pictures(app)),
+        ("earlier cuts", app.ui.earlier.busy()),
     ]
     .into_iter()
     .filter_map(|(name, busy)| busy.then_some(name))
@@ -250,7 +266,8 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 /// The workers whose results land in the window (the plan, the step
 /// estimates, the simulation, the kept mask, a long command, the hints, the canvas's cut
 /// geometry, the stencil check, the Offset card's preview, the bridge
-/// preview, the clipboard worker): a test waits for them before it reads
+/// preview, the clipboard worker, the cut list, the packed sheet, the
+/// earlier cuts): a test waits for them before it reads
 /// what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
@@ -258,6 +275,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.cut.sim.busy()
         || app.ui.cut.kept.pending()
         || app.long.busy()
+        || app.ui.import_ask.looking()
         || app.sends.busy()
         || app.file_save.busy()
         || app.ui.prepare.object_hints.busy()
@@ -265,10 +283,15 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.prepare.stencil_check.busy()
         || app.ui.prepare.offset_preview.busy()
         || app.ui.prepare.bridge_preview.busy()
+        || app.ui.prepare.shape_preview.busy()
+        || app.ui.prepare.group_saving.busy()
         || app.sysclip.busy()
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()
+        || app.ui.jobs.cut.busy()
+        || app.ui.jobs.together.busy()
         || app.ui.journal.looks_for_files()
+        || app.ui.earlier.busy()
         || reads_job_pictures(app)
 }
 
@@ -568,7 +591,7 @@ pub fn wait_for_source_check(h: &mut AppHarness) {
 /// `FlatCraftApp::apply` waits only [`flatcraft::ui::long::LONG_WAIT`] for
 /// one, so a test reads their result only after this.
 pub fn wait_for_long(h: &mut AppHarness) {
-    wait_until(h, |app| app.long.busy());
+    wait_until(h, |app| app.long.busy() || app.ui.import_ask.looking());
 }
 
 /// Runs frames until `busy` is false and the window settled. Every worker
@@ -1048,4 +1071,25 @@ pub fn jinka_with_blade(
     let blade = s.add_tool(&machine, new, None).unwrap();
     s.put_tool_in(&machine, &blade).unwrap();
     (machine, blade)
+}
+
+/// How many texts on the screen hold the short part of `text` and, after it,
+/// its rest. A state may stand between the two.
+pub fn cards_saying(h: &AppHarness, text: &str) -> usize {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let (short, rest) = flatcraft::ui::groups::parts(text);
+    let short = flatcraft::ui::groups::full(short);
+    let short = short.as_str();
+    // As the card draws it.
+    let rest = rest.map(|r| r.replace('\u{2028}', "\n"));
+    let says = |t: &str| {
+        t.split_once(short)
+            .is_some_and(|(_, after)| rest.as_ref().is_none_or(|r| after.contains(r)))
+    };
+    h.query_all_by_label_contains(short)
+        .filter(|n| {
+            let n = n.accesskit_node();
+            n.label().or(n.value()).is_some_and(|t| says(&t))
+        })
+        .count()
 }

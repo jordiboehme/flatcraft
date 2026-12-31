@@ -10,24 +10,40 @@ macro_rules! report_issue {
     };
 }
 
+/// Writes a line to stderr like `eprintln!`, which panics when nobody reads
+/// it any more (`flatcraft mcp --window` after its client went away). For
+/// everything that runs while a job ends.
+macro_rules! say_on_stderr {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 pub mod auto_group;
 pub mod basic_shape;
+pub mod begun;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod bridge;
+pub mod by_shape;
 pub mod calibrate;
 pub mod clipboard;
 pub mod colours;
 pub mod commands;
+pub mod cut_list;
 pub mod cutgeom;
 pub mod cutlog;
 pub mod debug_export;
 pub mod debug_report;
 pub mod destination;
 pub mod devices;
+pub mod earlier;
 pub mod export;
+mod file_watch;
 pub mod gate;
 pub mod handwriting;
+pub mod import_look;
 pub mod in_use;
 pub mod job;
 pub mod job_picture;
@@ -45,6 +61,7 @@ pub mod materials;
 mod memo;
 pub mod mirror;
 pub mod offset;
+pub mod outlines;
 pub mod paste;
 pub mod patterns;
 pub mod placement;
@@ -52,6 +69,7 @@ pub mod prefs;
 pub mod preview;
 pub mod projection;
 pub mod recall;
+mod recent;
 pub mod recovery;
 pub mod registry;
 pub mod report;
@@ -59,6 +77,7 @@ pub mod roll;
 pub mod save_file;
 pub mod save_offer;
 pub mod session;
+pub mod shape_pack;
 pub mod shapes;
 pub mod sheet;
 pub mod simulate;

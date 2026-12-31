@@ -78,12 +78,15 @@ pub fn use_it(machine: &str) -> String {
 }
 
 pub fn use_card(machine: &str, preset: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
+    let preset = crate::ui::groups::kept(preset);
     format!("{machine} works with {preset} from now on. Jobs you sent already stay as they are.")
 }
 
 /// The card of [`use_it`] for a preset that writes a file: it changes the
 /// open design only.
 pub fn use_file_card(preset: &str) -> String {
+    let preset = crate::ui::groups::kept(preset);
     format!(
         "This design writes its file with {preset} from now on. Your other designs keep theirs."
     )
@@ -139,6 +142,7 @@ pub fn counts_for(machines: &[&str]) -> String {
 /// The card of the Undo of changed values, and its notice when the preset
 /// `preset` changed again meanwhile.
 pub fn values_back_card(preset: &str) -> String {
+    let preset = crate::ui::groups::kept(preset);
     format!("Puts the values of {preset} back as they were.")
 }
 
@@ -148,6 +152,7 @@ pub fn changed_again(preset: &str) -> String {
 
 /// The card of the notice's Undo.
 pub fn back_card(preset: &str) -> String {
+    let preset = crate::ui::groups::kept(preset);
     format!("Goes back to {preset} for this machine.")
 }
 

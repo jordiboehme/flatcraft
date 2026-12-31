@@ -55,13 +55,12 @@ pub fn job_line_card(s: &JobSummary) -> String {
     } else if s.selection {
         "Click it to see only the job, over your selection. Click again, or press Esc, to go back to the selection."
     } else {
-        "Nothing is selected, so the Job panel is right below. Select objects to choose what is cut of them; then a click here shows the job over them."
+        "Nothing is selected, so the Job panel is right below. Select objects to choose what is cut of them; then a click shows the job."
     };
-    format!(
-        "What this job uses: {}. {}. The job is the plotter, the mat, the material and its cut values, and the order of the cut. {back}",
-        s.text(),
-        s.dot.label()
-    )
+    let card =
+        format!("The job: its plotter, its material, its mat and the order of the cut.\n{back}");
+    let card = groups::with_note(&card, &format!("\n\nNow: {}.", s.text()));
+    groups::with_note(&card, &format!(" {}.", s.dot.label()))
 }
 
 /// The height of the job line: one panel row.
@@ -311,6 +310,26 @@ fn line_parts(
 /// The colour of a state dot.
 pub fn dot_colour(d: Dot, t: &Tokens) -> Color32 {
     d.colour(t)
+}
+
+/// Paints the caret of something that folds, around `c`: right while folded,
+/// down while open.
+pub(crate) fn caret(p: &egui::Painter, c: egui::Pos2, open: bool, color: Color32) {
+    let s = 3.5;
+    let pts = if open {
+        vec![
+            c + vec2(-s, -s * 0.6),
+            c + vec2(s, -s * 0.6),
+            c + vec2(0.0, s * 0.8),
+        ]
+    } else {
+        vec![
+            c + vec2(-s * 0.6, -s),
+            c + vec2(-s * 0.6, s),
+            c + vec2(s * 0.8, 0.0),
+        ]
+    };
+    p.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }
 
 /// Paints `text` on one line, at most `width` wide (cut short with "..."),
@@ -625,24 +644,8 @@ fn header_row(
         if !sub {
             p.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, rule));
         }
-        // The caret: right while folded, down while open.
         let c = egui::pos2(rect.left() + 5.0, rect.center().y);
-        let s = 3.5;
-        let pts = if open {
-            vec![
-                c + vec2(-s, -s * 0.6),
-                c + vec2(s, -s * 0.6),
-                c + vec2(0.0, s * 0.8),
-            ]
-        } else {
-            vec![
-                c + vec2(-s * 0.6, -s),
-                c + vec2(-s * 0.6, s),
-                c + vec2(s * 0.8, 0.0),
-            ]
-        };
-        let caret = if resp.hovered() { ink } else { dim };
-        p.add(egui::Shape::convex_polygon(pts, caret, egui::Stroke::NONE));
+        caret(p, c, open, if resp.hovered() { ink } else { dim });
         let font = if sub {
             metrics::subsection_title()
         } else {
@@ -687,15 +690,16 @@ fn header_row(
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let what = if open {
-        "Click to fold it."
+        "A click folds it."
     } else {
-        "Click to open it."
+        "A click opens it."
     };
-    let text = if summary.is_empty() {
-        format!("{card} {what}")
-    } else {
-        format!("{card}\n\nNow: {summary}. {what}")
-    };
+    let mut text = groups::with_more(card, what);
+    // "..." waits for a run, and the card says so already.
+    if !summary.is_empty() && summary != "..." {
+        let dot = if summary.ends_with("...") { "" } else { "." };
+        text = groups::with_note(&text, &format!("\n\nNow: {summary}{dot}"));
+    }
     groups::card(&resp, title, &text, None, false);
     open
 }
@@ -968,11 +972,17 @@ pub fn row_dimmed(
     let mut reset = None;
     let mut out = None;
     let card = match &source {
-        Some(s) if s.changed => format!(
-            "{card} Changed: {} says {}. The orange dot marks a changed value, and the arrow puts {} back.",
-            s.label, s.value, s.value
+        Some(s) if s.changed => groups::with_note(
+            card,
+            &format!(
+                " Changed: {} says {}. The arrow puts it back.",
+                s.label, s.value
+            ),
         ),
-        Some(s) => format!("{card} Unchanged: {} says {} too.", s.label, s.value),
+        Some(s) => groups::with_note(
+            card,
+            &format!(" Unchanged: {} says {} too.", s.label, s.value),
+        ),
         None => card.to_string(),
     };
     let (row_rect, _) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::hover());
@@ -1001,7 +1011,10 @@ pub fn row_dimmed(
                 groups::card(
                     &dresp,
                     "Changed",
-                    &format!("{label} differs from {}, which says {}.", s.label, s.value),
+                    &groups::kept(&format!(
+                        "{label} differs from {}, which says {}.",
+                        s.label, s.value
+                    )),
                     None,
                     false,
                 );
@@ -1021,7 +1034,11 @@ pub fn row_dimmed(
         };
         set_name(ui, &r, &name);
         groups::card(&r, label, &card, why, false);
-        ui.add_space(metrics::SPACE_4);
+        // A wide widget without a value to reset may use the room of the arrow.
+        let room = ui.available_width().max(0.0);
+        if source.is_some() || room > metrics::SPACE_4 {
+            ui.add_space(metrics::SPACE_4);
+        }
         match &source {
             Some(s) if s.changed => {
                 let name = format!("Reset {}", label.to_lowercase());
@@ -1029,7 +1046,10 @@ pub fn row_dimmed(
                 groups::card(
                     &b,
                     &name,
-                    &format!("Puts back {} from {}. One step to undo.", s.value, s.label),
+                    &groups::kept(&format!(
+                        "Puts back {} from {}. One step to undo.",
+                        s.value, s.label
+                    )),
                     None,
                     false,
                 );
@@ -1037,8 +1057,12 @@ pub fn row_dimmed(
                     reset = Some(s.reset.clone());
                 }
             }
-            _ => {
+            Some(_) => {
                 ui.allocate_exact_size(vec2(h, h), Sense::hover());
+            }
+            None => {
+                let left = ui.available_width().clamp(0.0, h);
+                ui.allocate_exact_size(vec2(left, h), Sense::hover());
             }
         }
         out = Some(r);
@@ -1073,27 +1097,8 @@ pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&s
                     egui::pos2(rect.left(), rect.center().y - metrics::CONTROL / 2.0),
                     vec2(metrics::CONTROL, metrics::CONTROL),
                 );
-                let size = metrics::ICON_COMPACT;
-                let b = Rect::from_center_size(slot.center(), vec2(size, size));
+                tick_box(ui, slot, v, on, tk.text);
                 let p = ui.painter();
-                p.rect(
-                    b,
-                    v.corner_radius,
-                    v.bg_fill,
-                    egui::Stroke::new(metrics::HAIRLINE, tk.field_border),
-                    egui::StrokeKind::Inside,
-                );
-                if on {
-                    let c = b.shrink(metrics::SPACE_4);
-                    p.line(
-                        vec![
-                            egui::pos2(c.left(), c.center().y),
-                            egui::pos2(c.center().x - c.width() / 6.0, c.bottom()),
-                            egui::pos2(c.right(), c.top()),
-                        ],
-                        egui::Stroke::new(v.fg_stroke.width.max(metrics::HAIRLINE), tk.text),
-                    );
-                }
                 let left = slot.right() + metrics::SPACE_4;
                 one_line(
                     p,
@@ -1115,6 +1120,29 @@ pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&s
     };
     groups::card(&resp, label, card, why, false);
     resp
+}
+
+/// Paints a tick box of [`metrics::ICON_COMPACT`] in the middle of `slot`,
+/// with its tick in `ink` while it is `on`: for a row that is one click
+/// target with its box.
+pub fn tick_box(ui: &Ui, slot: Rect, v: &egui::style::WidgetVisuals, on: bool, ink: Color32) {
+    let size = metrics::ICON_COMPACT;
+    let b = Rect::from_center_size(slot.center(), vec2(size, size));
+    let p = ui.painter();
+    let edge = egui::Stroke::new(metrics::HAIRLINE, tokens(ui).field_border);
+    let inside = egui::StrokeKind::Inside;
+    p.rect(b, v.corner_radius, v.bg_fill, edge, inside);
+    if on {
+        let c = b.shrink(metrics::SPACE_4);
+        p.line(
+            vec![
+                egui::pos2(c.left(), c.center().y),
+                egui::pos2(c.center().x - c.width() / 6.0, c.bottom()),
+                egui::pos2(c.right(), c.top()),
+            ],
+            egui::Stroke::new(v.fg_stroke.width.max(metrics::HAIRLINE), ink),
+        );
+    }
 }
 
 /// A row of buttons (or links) after the dimmed label, for actions that
@@ -1207,7 +1235,7 @@ pub fn heading(ui: &mut Ui, title: &str, subtitle: &str, card: &str) -> Response
     let text = if subtitle.is_empty() {
         card.to_string()
     } else {
-        format!("{title} · {subtitle}.\n\n{card}")
+        groups::with_note("", &format!("{title} · {subtitle}.\n\n")) + card
     };
     groups::card(&resp, title, &text, None, false);
     resp
@@ -1380,7 +1408,7 @@ pub fn hide_tip_button(ui: &mut Ui, t: &Tokens) -> bool {
 
 /// The X of a hint card: its `name`, its hover card and why it is dimmed.
 /// Its frame shows under the pointer and on the keyboard's focus.
-fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
+pub(crate) fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
     let size = metrics::ICON_SMALL;
     let tex = icons::texture(ui.ctx(), Icon::Close, size);
     let image =
@@ -1420,7 +1448,7 @@ pub enum Dismiss<'a> {
 
 /// The name and the card of a hint card's X.
 pub const HIDE_TIP: &str = "Hide this tip";
-pub const HIDE_TIP_CARD: &str = "Hide this tip. You can show it again in Settings.";
+pub const HIDE_TIP_CARD: &str = "Hides this tip. You can show it again in Settings.";
 
 /// A hint: an issue in a soft amber box, with a title (and its card), the
 /// text and buttons that fix it. Returns the index of the clicked button.

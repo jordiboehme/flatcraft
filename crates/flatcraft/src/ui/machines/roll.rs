@@ -19,7 +19,7 @@ use crate::ui::{FlatCraftApp, Toast, lock, metrics};
 
 /// The row, and its card.
 pub const ROLL: &str = "The roll comes";
-pub const ROLL_CARD: &str = "Stand in front of the cutter and look where the roll hangs. FlatCraft turns the whole job by 180 degrees to match, so the cut looks like the picture in Prepare. It never mirrors anything.";
+pub const ROLL_CARD: &str = "Where the roll hangs when you stand in front of the cutter. FlatCraft turns the whole job to match.\nIt turns by 180 degrees, so the cut looks like the picture in Prepare. It never mirrors anything.";
 
 /// Both choices, in the order they are listed.
 pub const BOTH: [RollFrom; 2] = [RollFrom::Behind, RollFrom::Front];

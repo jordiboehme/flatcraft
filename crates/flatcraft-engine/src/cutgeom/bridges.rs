@@ -389,7 +389,7 @@ impl State<'_> {
                         self.waste
                             .per_object
                             .get(t)
-                            .is_some_and(|w| span::overlaps(&flat(&w.odd), &held))
+                            .is_some_and(|w| w.overlaps(&held))
                     })
                     .collect();
                 // A piece that lies in no stencil stays a piece.

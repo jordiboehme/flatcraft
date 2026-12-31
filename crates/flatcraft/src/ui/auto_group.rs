@@ -18,7 +18,6 @@ use flatcraft_engine::auto_group::{
     Kind, NEEDS_OBJECTS, NO_NESTING_COPY, NOT_AUTO, arrange_refusal, nesting_text,
     outside_frame_note, overflow_note, texts,
 };
-use flatcraft_engine::placement::AUTO_TURN_DEG;
 use kurbo::{Affine, Point, Rect};
 use serde_json::json;
 
@@ -30,14 +29,14 @@ use super::theme::Tokens;
 use super::tools::Act;
 
 /// The hover card of the Auto-arrange group action.
-pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. The frame snaps to the grid and to other objects while you draw it. Add, remove or resize one and the others make room, all by themselves. Tetris that plays itself.";
+pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. Add, remove or resize one and the others make room.\nThe frame snaps to the grid and to other objects while you draw it. Tetris that plays itself.";
 
 /// What the canvas says while it waits for the frame.
 pub const FRAME_PROMPT: &str =
     "Drag a frame on the mat. Click to use the box of the selection. Esc cancels.";
 
 /// The hover card of a handle of a frame.
-pub const FRAME_HANDLE_CARD: &str = "Drag to resize the frame. The objects inside arrange again while you drag and keep their own size. Let go to keep it.";
+pub const FRAME_HANDLE_CARD: &str = "Resizes the frame as you drag. The objects inside arrange again while you drag and keep their own size. Let go to keep it.";
 
 /// What a toast says when a drag held objects of an Auto-arrange group
 /// together with other objects (members of two groups, or a member with
@@ -48,10 +47,10 @@ pub const MIXED_DRAG: &str = "Nothing moved: the drag held objects of an Auto-ar
 pub const GROUP_TITLE: &str = "Auto-arrange group";
 
 /// The hover card over an Auto-arrange group on the canvas.
-pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame to give them more or less room.";
+pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame for more or less room.";
 
 /// The hover card of the Auto-copy group action.
-pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit. The frame snaps to the grid and to other objects while you draw it. Resize the frame and copies come and go. Change one and they all follow. A sticker press in a box.";
+pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit.\nResize the frame and copies come and go. Change one and they all follow. The frame snaps to the grid and to other objects while you draw it. A sticker press in a box.";
 
 /// What the canvas says while it waits for the frame of an Auto-copy
 /// group.
@@ -59,11 +58,11 @@ pub const COPY_FRAME_PROMPT: &str = "Drag a frame on the mat to fill it with cop
 
 /// The hover card of a handle of an Auto-copy group's frame.
 pub const COPY_FRAME_HANDLE_CARD: &str =
-    "Drag to resize the frame. Copies come and go while you drag. Let go to keep it.";
+    "Resizes the frame as you drag. Copies come and go while you drag. Let go to keep it.";
 
 /// The hover card over an Auto-copy group on the canvas and in the
 /// layers list.
-pub const COPY_GROUP_CARD: &str = "This group fills its dashed frame with linked copies of one object or group. Drag a handle of the frame for more or fewer, or set a count in the inspector.";
+pub const COPY_GROUP_CARD: &str = "This group fills its dashed frame with linked copies of one object or group.\nDrag a handle of the frame for more or fewer, or set a count in the inspector.";
 
 /// What a toast says when a drag held copies of an Auto-copy group
 /// together with other objects: nothing moved.
@@ -73,10 +72,10 @@ pub const COPY_MIXED_DRAG: &str = "Nothing moved: the drag held copies of an Aut
 pub const MAKE_PLAIN_LABEL: &str = "Turn into a normal group";
 
 /// The hover card of "Turn into a normal group".
-pub const MAKE_PLAIN_CARD: &str = "Keeps the objects where they are and stops arranging or copying them: the group becomes a normal group. Use it when the layout is right and you want to fine-tune single pieces.";
+pub const MAKE_PLAIN_CARD: &str = "Keeps the objects where they are and stops arranging or copying them: the group becomes a normal group.\nUse it when the layout is right and you want to fine-tune single pieces.";
 
 /// The hover card of "Turn into a normal group" for an Auto-copy group.
-pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Copies that wait under the frame stay there and are cut again. A group that holds only the original becomes the original on its own. Use it when the layout is right and you want to fine-tune single copies.";
+pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Copies that wait under the frame are cut again.\nThey stay where they are, too. A group that holds only the original becomes the original on its own. Use it when the layout is right and you want to fine-tune single copies.";
 
 /// The kind of group `g`; `None` when it is no auto group.
 pub fn kind_of(snap: &Snapshot, g: u64) -> Option<Kind> {
@@ -541,7 +540,8 @@ pub fn link_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
 }
 
 /// What the scale fields and handles say for one object inside a copy.
-pub const COPY_CENTRE_NOTE: &str = "Inside a copy of an Auto-copy group, the object always changes about its own centre, so every copy follows.";
+pub const COPY_CENTRE_NOTE: &str =
+    "Inside an Auto-copy group the object changes about its centre, so every copy follows.";
 
 /// The objects `ids` pick inside a group copy of an Auto-copy group they
 /// do not hold whole (not a whole copy).
@@ -1100,12 +1100,10 @@ pub fn preview_ghosts(snap: &Snapshot) -> Vec<(u64, Affine)> {
     let Some((g, _, arranged)) = &snap.frame_preview else {
         return Vec::new();
     };
-    let turned_now: Vec<u64> = snap
+    let now_of = snap
         .tree
         .group(ObjectId(*g))
-        .and_then(|n| n.auto_arrange.as_ref())
-        .map(|a| a.turned.iter().map(|i| i.0).collect())
-        .unwrap_or_default();
+        .and_then(|n| n.auto_arrange.as_ref());
     let mut out = Vec::new();
     for p in &arranged.places {
         let leaves: Vec<u64> = snap
@@ -1120,12 +1118,7 @@ pub fn preview_ghosts(snap: &Snapshot) -> Vec<(u64, Affine)> {
         else {
             continue;
         };
-        let was = turned_now.contains(&p.key.0);
-        let deg = match (was, p.turned) {
-            (false, true) => AUTO_TURN_DEG,
-            (true, false) => -AUTO_TURN_DEG,
-            _ => 0.0,
-        };
+        let deg = p.turn_deg - now_of.map_or(0.0, |a| a.turn_of(p.key));
         let c = now.center();
         let m = Affine::translate(p.at.center().to_vec2())
             * Affine::rotate(deg.to_radians())

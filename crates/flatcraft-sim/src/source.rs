@@ -92,7 +92,7 @@ pub fn source_segments(paths: &[BezPath]) -> Vec<(Point, Point)> {
     let mut out = Vec::new();
     for p in paths {
         let (mut start, mut here) = (None::<Point>, None::<Point>);
-        kurbo::flatten(p.iter(), SOURCE_FLATTEN_MM, |el| match el {
+        flatcraft_path::flatten::lines(p.iter(), SOURCE_FLATTEN_MM, |el| match el {
             PathEl::MoveTo(q) => {
                 start = Some(q);
                 here = Some(q);
@@ -231,7 +231,7 @@ pub fn outline_flaws(paths: &[BezPath]) -> Vec<String> {
             points.clear();
             *closed = false;
         };
-        kurbo::flatten(p.iter(), SOURCE_FLATTEN_MM, |el| match el {
+        flatcraft_path::flatten::lines(p.iter(), SOURCE_FLATTEN_MM, |el| match el {
             PathEl::MoveTo(q) => {
                 flush(&mut points, &mut closed);
                 points.push(q);
@@ -626,7 +626,7 @@ mod tests {
         horn.extend(arc((60.0, 30.0), std::f64::consts::PI - top).append_iter(1e-4));
         horn.close_path();
         let mut pts = Vec::new();
-        kurbo::flatten(horn.iter(), 0.005, |el| {
+        flatcraft_path::flatten::lines(horn.iter(), 0.005, |el| {
             if let PathEl::MoveTo(q) | PathEl::LineTo(q) = el {
                 pts.push((q.x, q.y));
             }

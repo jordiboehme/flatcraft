@@ -34,7 +34,8 @@ use super::{Action, lock};
 pub const SIMULATING: &str = "Simulating...";
 
 /// The hover card of that note.
-pub const SIMULATING_CARD: &str = "FlatCraft is running the knife over your latest change: where the blade tip really goes at every corner and start. The faded lines are the simulation before it. Everything else in the window keeps working meanwhile.";
+pub const SIMULATING_NOTE: &str = "FlatCraft is running the knife over your latest change.";
+pub const SIMULATING_CARD: &str = "FlatCraft is running the knife over your latest change. The faded lines are the simulation before it. Everything else keeps working meanwhile.";
 
 /// The note on the canvas in firmware mode.
 pub const FIRMWARE_CANVAS: &str = "The sent path: the plotter adds its own knife compensation.";
@@ -53,17 +54,17 @@ pub const FIRMWARE_TITLE: &str = "Your plotter steers the blade";
 pub const FIRMWARE_TEACH: &str =
     "Your plotter corrects the knife itself, so there is nothing for FlatCraft to grade here.";
 pub const YOUR_PLOTTER: &str = "Your plotter";
-pub const YOUR_PLOTTER_CARD: &str = "The grade of the job as it is set up: your plotter corrects the knife inside the machine, where FlatCraft cannot look, so it has no grade.";
+pub const YOUR_PLOTTER_CARD: &str = "The grade of the job as it is set up. It has none: your plotter corrects the knife itself, where FlatCraft cannot look.";
 pub const NOT_GRADED_SHORT: &str = "Not graded";
 pub const FLATCRAFT_FIX: &str = "With FlatCraft's correction";
-pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). FlatCraft simulates it by itself, for this view only: the job, the plotter and what is sent stay exactly as they are. A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Machines, under Presets.";
+pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead. For this view only: what is sent stays exactly as it is.\nThat is host compensation, with this plotter's blade offset. A good grade here means FlatCraft's correction is an option for this plotter. You switch it in Machines, under Presets.";
 pub const NOT_COMPARED: &str = "not compared yet";
 /// The card's button after a failed compare: it tries again.
 pub const COMPARE_HOST: &str = "Compare with FlatCraft's correction";
-pub const COMPARE_HOST_CARD: &str = "Simulates this job once more as if FlatCraft corrected the knife, and shows that grade next to yours. Only for this view: the job, the plotter and what is sent stay exactly as they are. Like a test drive, no paperwork.";
+pub const COMPARE_HOST_CARD: &str = "Simulates this job once more as if FlatCraft corrected the knife, and shows that grade next to yours.\nOnly for this view: the job, the plotter and what is sent stay exactly as they are. Like a test drive, no paperwork.";
 /// The card's button that draws FlatCraft's corrected path, and its card.
 pub const SHOW_HOST: &str = "Show FlatCraft's path";
-pub const SHOW_HOST_CARD: &str = "Draws FlatCraft's corrected knife path on the canvas, so you can compare it with your plotter's. For comparing only: the job still sends your plotter's path.";
+pub const SHOW_HOST_CARD: &str = "Draws FlatCraft's corrected knife path on the canvas, so you can compare it with your plotter's.\nFor comparing only: the job still sends your plotter's path.";
 /// Why Show FlatCraft's path is dimmed when the compare has no grade.
 pub const NO_HOST_PATH: &str =
     "FlatCraft's correction gave no grade for this job, so there is no path to show.";
@@ -83,7 +84,7 @@ pub const FIRMWARE_COMPARE_NOTE: &str =
     "Your plotter steers the blade itself, so only travel and time are compared.";
 
 /// The card of the grade line in firmware mode.
-pub const NOT_GRADED_CARD: &str = "Your plotter turns the blade around every corner itself (firmware compensation). FlatCraft cannot look inside the plotter, so it does not grade the cut and colours nothing green, amber or red. Play still shows what is sent: the cut order, the travel and each time the knife goes up and down.";
+pub const NOT_GRADED_CARD: &str = "Your plotter turns the blade around every corner itself. FlatCraft cannot look inside it, so it does not grade the cut.\nThat is firmware compensation. Nothing is coloured green, amber or red. Play still shows what is sent: the cut order, the travel and each time the knife goes up and down.";
 
 /// The radius and the width of a worst spot's ring, in points, at every
 /// zoom: it marks the place without hiding it.
@@ -92,7 +93,7 @@ pub const RING_WIDTH: f32 = 2.5;
 
 /// The button that compares the strategies, and its card.
 pub const COMPARE: &str = "Compare strategies";
-pub const COMPARE_CARD: &str = "Simulates this job with each cut order (Quality, Fast and Outlines last) and lists them side by side: the grade, the worst miss, the travel and the time. Use one with its button. The document is not changed until you do.";
+pub const COMPARE_CARD: &str = "Simulates this job with each cut order and lists them side by side. The document is not changed until you use one.\nThe orders are Quality, Fast and Outlines last. You see the grade, the worst miss, the travel and the time. Use one with its button.";
 /// The note while the strategies are compared.
 pub const COMPARING: &str = "Comparing...";
 
@@ -1338,10 +1339,8 @@ pub fn spot_name(i: usize) -> String {
 }
 
 fn spot_card(spot: &SpotView) -> String {
-    format!(
-        "{} Click to centre the view here and zoom in.",
-        spot.note.trim()
-    )
+    super::groups::with_note("", &format!("{} ", spot.note.trim()))
+        + "A click centres the view here and zooms in."
 }
 
 /// The view moved so `at` sits in the middle of `rect`, zoomed in to at
@@ -1379,10 +1378,10 @@ fn mm(v: f64) -> String {
 }
 
 /// The card of the grade.
-pub const GRADE_CARD: &str = "How well the blade follows your lines, after a full simulation of the drag knife: its tip trails a little behind the head, so it can cut a corner short or start off the line. Good means at least 98 % of the line is on target, every spot is within 0.06 mm of the line, nothing you keep is cut and the blade is never pushed. Fair means at least 90 % of the line is on target and nothing you keep is cut, but some spots stray, the blade is pushed or a little of the line is missed. Poor means the blade cuts into material you keep or less than 90 % of the line is on target. The reason after the grade says what counts most.";
+pub const GRADE_CARD: &str = "How well the blade follows your lines. The reason after it says what counts most.\nGood: at least 98 % on target, every spot within 0.06 mm, nothing you keep is cut, blade never pushed. Fair: at least 90 % on target, nothing you keep is cut. Poor: anything worse. The tip trails the head and can cut corners short.";
 
 /// The card of the share of the line on target.
-pub const ON_TARGET_CARD: &str = "How much of your line the blade cuts within the limit, in percent. It only counts the line itself: a cut into material you keep or a pushed blade makes the grade worse even when this is high.";
+pub const ON_TARGET_CARD: &str = "How much of your line the blade cuts within the limit, in percent.\nIt only counts the line itself: a cut into material you keep or a pushed blade makes the grade worse even when this is high.";
 
 /// The ids of the Simulate stage's sections.
 pub const NUMBERS: &str = "sim.numbers";
@@ -1597,9 +1596,8 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Op
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-            let card = format!("{NOT_GRADED_CARD}\n\n{}", simulate::FIRMWARE_NOTE);
             let r = ui.label(RichText::new(FIRMWARE_TITLE).font(metrics::section_title()));
-            super::groups::card(&r, FIRMWARE_TITLE, &card, None, false);
+            super::groups::card(&r, FIRMWARE_TITLE, NOT_GRADED_CARD, None, false);
             ui.add(egui::Label::new(FIRMWARE_TEACH).wrap());
             let mine = plotter_line(NOT_GRADED_SHORT);
             let l = ui.add(egui::Label::new(&mine).truncate());
@@ -1987,7 +1985,7 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
             ui,
             id,
             title,
-            &format!("{card} {SIMULATING_CARD}"),
+            &crate::ui::groups::with_note(card, &format!(" {SIMULATING_NOTE}")),
             "...",
             true,
             |ui| match id {
@@ -2024,7 +2022,7 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 /// The legend rows of the Simulate stage: name and hover card.
 pub const LEGEND_HEAD: (&str, &str) = (
     "Head",
-    "The thin grey line is where the head moves. The blade tip trails a little behind it, so the tip's line is the one that counts.",
+    "The thin grey line is where the head moves. The blade tip trails a little behind it.\nSo the tip's line is the one that counts.",
 );
 pub const LEGEND_GOOD: (&str, &str) = (
     "On the line",
@@ -2040,11 +2038,11 @@ pub const LEGEND_BAD: (&str, &str) = (
 );
 pub const LEGEND_WASTE_MOVE: (&str, &str) = (
     "Waste move",
-    "Dashed slate lines are blade-down moves in the waste on purpose: the turns and lead-ins that point the blade before a cut. They never touch what you keep.",
+    "Dashed slate lines are blade-down moves in the waste on purpose. They never touch what you keep.\nThey are the turns and lead-ins that point the blade before a cut.",
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
     super::cut::WARM_UP,
-    "The thick magenta line is the warm-up cut: a short first cut in the waste, usually a small curve, that turns the tip of the blade the right way.",
+    "The thick magenta line is the warm-up cut: a short first cut in the waste.\nIt is usually a small curve that turns the tip of the blade the right way.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",
@@ -2052,7 +2050,7 @@ pub const LEGEND_RING: (&str, &str) = (
 );
 pub const LEGEND_COMMANDED: (&str, &str) = (
     "Path sent to the plotter",
-    "The path the plotter is told to move along (the commanded path). The firmware turns the blade around the corners itself, so FlatCraft cannot show where the tip really goes.",
+    "The path the plotter is told to move along (the commanded path).\nThe firmware turns the blade around the corners itself, so FlatCraft cannot show where the tip really goes.",
 );
 
 fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
@@ -2128,7 +2126,7 @@ fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
 pub const COMPARE_FAILED_CARD: &str = "The comparison did not finish, so there are no numbers to show. Nothing in your job changed. Press Compare strategies to run it again.";
 
 /// The card of a strategy's numbers in the comparison.
-pub const COMPARE_ROW_CARD: &str = "On target: the share of your line the blade cuts within the limit. Worst miss: the farthest the blade tip strays from your line. Travel: how far the head moves with the blade up. Crossings: blade-up moves over a finished cut, each can snag a loose piece. Time: a rough guess of the cut time.";
+pub const COMPARE_ROW_CARD: &str = "On target: the share of your line the blade cuts within the limit. Worst miss: the farthest the blade tip strays from it.\nTravel: how far the head moves with the blade up. Crossings: blade-up moves over a finished cut, each can snag a loose piece. Time: a rough guess of the cut time.";
 
 fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let comparing = st.comparing();

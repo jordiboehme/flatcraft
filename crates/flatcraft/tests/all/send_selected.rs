@@ -159,7 +159,7 @@ fn cut_selected_only_says_why_it_is_dimmed() {
     shows_reason(&mut h, NOTHING_SELECTED);
     // Its card does not count nothing.
     assert!(h.query_by_label_contains("0 objects").is_none());
-    h.get_by_label(CUT_SELECTED_NONE_CARD);
+    h.get_by_label(&flatcraft::ui::groups::full(CUT_SELECTED_NONE_CARD));
     // Only a hidden object.
     select(&s, &[b]);
     shows_reason(&mut h, NOTHING_SELECTED_CUT);
@@ -172,7 +172,9 @@ fn cut_selected_only_says_why_it_is_dimmed() {
     assert_eq!(reason(&mut h), Ok(()));
     hover_item(&mut h);
     assert!(!item_disabled(&h));
-    h.get_by_label(&cut_selected_card(&["a".to_string()]));
+    h.get_by_label(&flatcraft::ui::groups::full(&cut_selected_card(&[
+        "a".to_string()
+    ])));
     // The simulator plays the whole job: the window's text points at the
     // Cut bar.
     run(
@@ -256,7 +258,7 @@ fn the_menu_item_card_names_the_selection() {
     assert_eq!(cut_selected_card(&[]), CUT_SELECTED_NONE_CARD);
     assert_eq!(
         cut_selected_card(&six),
-        "Sends only what you selected in Layout, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more). Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
+        "Sends only what you selected in Layout, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more).\nSkip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
     );
 }
 

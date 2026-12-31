@@ -625,13 +625,13 @@ pub const NO_CUT_LINES_CARD: &str = "The clipboard holds shapes (SVG or PDF) wit
 
 /// The card's detail when the clipboard links only to files FlatCraft
 /// cannot import, or to files that are gone.
-pub const FILE_LINK_CARD: &str = "The clipboard holds a file link to a file FlatCraft cannot import, or to one that is gone. Paste takes links to SVG, PDF and picture files, and copied shapes, pictures and text. To bring in a file, use Import or drop it on the mat.";
+pub const FILE_LINK_CARD: &str = "The clipboard holds a file link to a file FlatCraft cannot import, or to one that is gone. Paste takes links to SVG, PDF, Illustrator, DXF and picture files, and copied shapes, pictures and text. To bring in a file, use Import or drop it on the mat.";
 
 /// The title of the "Paste as..." submenu.
 pub const PASTE_AS: &str = "Paste as...";
 
 /// What "Paste as..." does, for its hover card.
-pub const PASTE_AS_CARD: &str = "Pick how to paste what is on the clipboard when it holds more than one kind of thing. Shapes from Inkscape can come as SVG or as PDF, words as text with their font or as plain text.";
+pub const PASTE_AS_CARD: &str = "Pastes what is on the clipboard the way you pick, when it holds more than one kind of thing.\nShapes from Inkscape can come as SVG or as PDF, words as text with their font or as plain text.";
 
 /// Why "Paste as..." is dimmed with one kind on the clipboard.
 pub const ONE_KIND: &str = "The clipboard holds one kind of thing, so Paste does it already.";
@@ -679,7 +679,7 @@ pub fn kind_card(k: Kind) -> &'static str {
             "Pastes just the words, in IBM Plex Sans at the default size. Handy when the copied font is too fancy for a blade."
         }
         Kind::Files => {
-            "Imports the copied files, just like dropping them on the mat: SVG, PDF and picture files at their true size. The clipboard holds links to the files, not their content."
+            "Imports the copied files, just like dropping them on the mat.\nSVG, PDF, Illustrator, DXF (the drawing format CAD programs save) and picture files come at their true size. The clipboard holds links to the files, not their content."
         }
     }
 }

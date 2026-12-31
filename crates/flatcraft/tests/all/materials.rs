@@ -39,6 +39,7 @@ fn set_material(s: &flatcraft_mcp::SharedSession, id: &str) {
 
 /// True when some node's label contains `text` (a hover card is one label).
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.root().children_recursive().any(|n| {
         let a = n.accesskit_node();
         a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
@@ -172,7 +173,7 @@ fn the_picker_card_shows_the_resolved_values() {
     assert!(shows(&h, "Mat: light grip."));
     assert!(shows(
         &h,
-        "FlatCraft suggests speed 5, force 10, 1 pass, blade 2"
+        "FlatCraft suggests speed 10, force 15, 1 pass, blade 2"
     ));
     // A cut that worked on this machine is your setting from now on.
     let machine = {
@@ -538,8 +539,8 @@ fn the_new_texts_have_no_em_dash() {
         flatcraft::ui::cut::PEEL_ON_MAT,
         materials::backing_text(true),
         materials::backing_text(false),
-        &materials::test_cut_text("Vellum", false),
-        &materials::test_cut_text("Vinyl", true),
+        &materials::test_cut_text("Vellum", false, true),
+        &materials::test_cut_text("Vinyl", true, true),
     ];
     for t in texts {
         assert!(!t.contains('\u{2014}'), "{t}");
@@ -591,13 +592,16 @@ fn the_test_cut_card_follows_the_backing_sheet() {
         h.run_plan();
         assert_eq!(shows(&h, "drop out"), !backing, "{id}");
         assert_eq!(
-            shows(&h, "only a light line, not a cut through it"),
+            shows(
+                &h,
+                "only a light line. If it is cut through, lower the force"
+            ),
             backing,
             "{id}"
         );
     }
-    assert!(!materials::test_cut_text("Vinyl", true).contains("drop out"));
-    assert!(materials::test_cut_text("Copy paper", false).contains("drop out"));
+    assert!(!materials::test_cut_text("Vinyl", true, true).contains("drop out"));
+    assert!(materials::test_cut_text("Copy paper", false, true).contains("drop out"));
 }
 
 #[test]
@@ -693,8 +697,8 @@ fn the_new_texts_name_no_brand() {
         flatcraft_engine::mirror::QUESTION.into(),
         materials::backing_text(true).into(),
         materials::backing_text(false).into(),
-        materials::test_cut_text("x", true),
-        materials::test_cut_text("x", false),
+        materials::test_cut_text("x", true, true),
+        materials::test_cut_text("x", false, false),
         Setting::MatTack.card().into(),
         Setting::MaterialGroup.card().into(),
         Setting::PresetTips.card().into(),
@@ -713,6 +717,55 @@ fn the_new_texts_name_no_brand() {
             assert!(!low.contains(b), "'{b}' in: {text}");
         }
     }
+}
+
+/// Without any value the hint sends nobody into a test cut that is refused: the
+/// ladder finds the force, and the test waits for a typed one.
+#[test]
+fn the_test_cut_card_of_a_material_without_values_offers_the_ladder() {
+    let dir = tempfile::tempdir().unwrap();
+    common::own_type(
+        dir.path(),
+        "copy-paper",
+        "own-mystery-foil",
+        "Mystery",
+        |t| t.split("[[start]]").next().unwrap().to_string(),
+    );
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "own-mystery-foil");
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    let off = |h: &AppHarness, label: &str| {
+        let b = h.get_by_role_and_label(egui::accesskit::Role::Button, label);
+        b.accesskit_node().is_disabled()
+    };
+    assert!(off(&h, materials::TEST_CUT_BUTTON));
+    assert!(!off(&h, flatcraft::ui::materials_window::text::LADDER));
+    h.get_by_label(materials::TEST_CUT_TITLE).hover();
+    h.run_plan();
+    assert!(!shows(&h, "These are starting values"));
+    assert!(shows(&h, "FlatCraft has no values for "));
+    // The picker does not send there either.
+    let card = {
+        let g = s.lock().unwrap();
+        let p = g
+            .profiles
+            .plotter(&g.doc().document.job.plotter_id)
+            .unwrap();
+        let cards = materials::cards(&g, Some(&p), None, &g.cut_log());
+        let own = cards.iter().find(|c| c.id == "own-mystery-foil").unwrap();
+        materials::card_text(own)
+    };
+    assert!(!card.contains(materials::NEVER_CUT_TEXT), "{card}");
+    assert!(card.contains("force ladder"), "{card}");
+    // With a typed force the test can go.
+    s.lock()
+        .unwrap()
+        .execute("job.set_overrides", json!({ "force": 9 }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    assert!(!off(&h, materials::TEST_CUT_BUTTON));
 }
 
 /// The folded test cut line names a long material by its short name and
@@ -738,7 +791,12 @@ fn the_folded_test_cut_line_is_short_and_follows_the_backing() {
         .material
         .unwrap()
         .name;
-    assert!(h.query_by_label(&test_cut_text(&name, false)).is_some());
+    assert!(
+        h.query_by_label(&flatcraft::ui::groups::full(&test_cut_text(
+            &name, false, true
+        )))
+        .is_some()
+    );
 }
 
 /// A test pattern with the peel test is the test cut already: neither

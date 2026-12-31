@@ -2,9 +2,9 @@
 # check them with a test cut first.
 # Found: blade 3 to 6, force 10 to 29, speed 3 to 10. A reader with this
 # plotter model says its software suggests blade 3 for card.
-# Picked: blade 3, force 10, speed 3. The gentle and slow end of the range.
-# Many readers cut card harder (force 14 to 24), so expect to raise the
-# force after the test cut.
+# Picked: blade 3, force 20, speed 4, the plotter maker's own value, in the
+# middle of what readers use. The force 10 of before was too weak. No list
+# names the Cameo 5 models: FlatCraft works out a careful guess there.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
@@ -33,7 +33,7 @@ tips = "Pretty side up. Before you unload, lift a corner of one piece: if it sti
 machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
 blade_depth = 3
-speed = 3
-force = 10
+speed = 4
+force = 20
 passes = 1
-source = "docs/materials.md: gentle and slow end of the range"
+source = "docs/materials.md: the plotter maker's own value"

@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use flatcraft_materials::Database;
 use flatcraft_materials::facts::{Band, CutIntent};
+use flatcraft_materials::model::TypeFile;
+use flatcraft_materials::starts::starts_on;
+use flatcraft_materials::{Database, Materials};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tree")
@@ -55,28 +57,43 @@ fn the_shipped_tree_loads() {
     assert!(db.blades.contains_key("silhouette-ratchet"));
 }
 
-/// An offset of a blade needs a value the knife can have, the plotters it
-/// is for and its source.
+/// An offset of a blade needs a value the knife can have and the plotters it
+/// is for.
 #[test]
-fn a_blade_offset_needs_its_source() {
-    let blade = |angle: &str, profiles: &str, mm: &str, source: &str| {
+fn a_blade_offset_needs_a_value_and_its_plotters() {
+    let blade = |angle: &str, profiles: &str, mm: &str| {
         let text = format!(
-            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\nsource = \"{source}\"\n"
+            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\n"
         );
         load(&[MANIFEST, ("blades/b.toml", &text)])
     };
-    let db = blade("60.0", "\"m\"", "0.23", "A manual.").unwrap();
+    let db = blade("60.0", "\"m\"", "0.23").unwrap();
     assert_eq!(db.blades["b"].angle_deg, Some(60.0));
     assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
-    for (angle, profiles, mm, source) in [
-        ("0.0", "\"m\"", "0.23", "A manual."),
-        ("60.0", "", "0.23", "A manual."),
-        ("60.0", "\"m\"", "0.0", "A manual."),
-        ("60.0", "\"m\"", "2.1", "A manual."),
-        ("60.0", "\"m\"", "nan", "A manual."),
-        ("60.0", "\"m\"", "0.23", " "),
+    for (angle, profiles, mm) in [
+        ("0.0", "\"m\"", "0.23"),
+        ("60.0", "", "0.23"),
+        ("60.0", "\"m\"", "0.0"),
+        ("60.0", "\"m\"", "2.1"),
+        ("60.0", "\"m\"", "nan"),
     ] {
-        assert!(blade(angle, profiles, mm, source).is_err(), "{mm} {source}");
+        assert!(
+            blade(angle, profiles, mm).is_err(),
+            "{angle} {profiles} {mm}"
+        );
+    }
+}
+
+/// 0.5.0 wanted a `source` line for each offset. A file with one still loads,
+/// whatever it says.
+#[test]
+fn a_blade_file_with_a_source_still_loads() {
+    for source in ["A manual.", " "] {
+        let text = format!(
+            "id = \"b\"\nname = \"B\"\nangle_deg = 60.0\n[[offsets]]\nprofiles = [\"m\"]\noffset_mm = 0.23\nsource = \"{source}\"\n"
+        );
+        let db = load(&[MANIFEST, ("blades/b.toml", &text)]).unwrap();
+        assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
     }
 }
 
@@ -289,4 +306,297 @@ fn corner_mode_reads_the_documented_toml_form() {
     );
     let t: T = toml::from_str("corner_mode = \"Arc\"").unwrap();
     assert_eq!(t.corner_mode, CornerModeSpec::Arc);
+}
+
+/// A machine with a line `from` about its start values, or none.
+fn machine(id: &str, from: &str) -> String {
+    let (_, text) = MACHINE;
+    text.replace("\"m\"", &format!("\"{id}\"")) + from + AXES
+}
+
+/// [`machine`] with twice the pressure at every number, at half the speed.
+fn stronger(id: &str, from: &str) -> String {
+    machine(id, from)
+        .replace("10.0", "20.0")
+        .replace("100.0", "200.0")
+        .replace("50.0", "100.0")
+        .replace("mm_s = 200.0", "mm_s = 50.0")
+        .replace("mm_s = 100.0", "mm_s = 25.0")
+        .replace("mm_s = 20.0", "mm_s = 5.0")
+}
+
+const AXES: &str = r#"
+[force]
+word = "force"
+range = [1, 10]
+anchors = [{ value = 1, grams = 10.0 }, { value = 5, grams = 50.0 }, { value = 10, grams = 100.0 }]
+source = "A test"
+[speed]
+word = "speed"
+range = [1, 10]
+anchors = [{ value = 1, mm_s = 10.0 }, { value = 5, mm_s = 50.0 }, { value = 10, mm_s = 100.0 }]
+source = "A test"
+"#;
+
+fn start(kind: &str, machine: &str, force: u8) -> String {
+    format!(
+        "\n[[{kind}]]\nmachine = \"{machine}\"\nblade = \"b\"\nspeed = 5\nforce = {force}\npasses = 1\nsource = \"A test\"\n"
+    )
+}
+
+/// The start values of `machine` for a type with `starts`.
+fn starts(db: &Database, machine: &str, starts: &str) -> Vec<(u8, u8, Option<String>)> {
+    let read: TypeFile = toml::from_str(&ty("t", starts)).unwrap();
+    let here = &db.machines[machine];
+    starts_on(here, |id| db.machines.get(id), &read.start)
+        .into_iter()
+        .map(|s| {
+            assert_eq!(s.machine, machine);
+            (s.speed, s.force, s.worked_out_from)
+        })
+        .collect()
+}
+
+const LIKE_A: &str = "starts_like = \"a\"\n";
+const FROM_A: &str = "starts_from = \"a\"\n";
+
+/// A machine without a start value takes the one of the machine it names, with
+/// the same numbers or worked out, along a chain. Its own one always wins.
+#[test]
+fn a_machine_takes_its_starts_from_the_one_it_names() {
+    let db = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &machine("a", "")),
+        ("machines/b.toml", &machine("b", LIKE_A)),
+        ("machines/c.toml", &stronger("c", "starts_from = \"b\"\n")),
+        ("machines/d.toml", &stronger("d", "starts_like = \"c\"\n")),
+    ])
+    .unwrap();
+    let a = start("start", "a", 7);
+    let name = || Some(db.machines["b"].short_name().to_string());
+    assert_eq!(starts(&db, "a", &a), [(5, 7, None)]);
+    assert_eq!(starts(&db, "b", &a), [(5, 7, None)], "the same numbers");
+    // 70 g is 3.5 there: rounded down. 50 mm/s is its speed 10.
+    assert_eq!(starts(&db, "c", &a), [(10, 3, name())]);
+    assert_eq!(starts(&db, "d", &a), [(10, 3, name())], "like that one");
+    assert_eq!(
+        starts(&db, "c", &start("start", "a", 1)),
+        [(10, 1, name())],
+        "at least 1"
+    );
+    let own = a.clone() + &start("start", "c", 9);
+    assert_eq!(starts(&db, "c", &own), [(5, 9, None)], "its own one wins");
+    assert_eq!(starts(&db, "d", &own), [(5, 9, None)]);
+    assert_eq!(starts(&db, "b", &own), [(5, 7, None)]);
+}
+
+/// A start value for a machine nobody names is worked out for the others, when
+/// both have a force scale.
+#[test]
+fn a_start_for_one_machine_counts_on_the_others() {
+    let panel = machine("p", "")
+        .split("[force]")
+        .next()
+        .unwrap()
+        .to_string();
+    let db = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &machine("a", "")),
+        ("machines/b.toml", &machine("b", LIKE_A)),
+        ("machines/c.toml", &stronger("c", "")),
+        ("machines/p.toml", &panel),
+    ])
+    .unwrap();
+    let c = start("start", "c", 4);
+    let name = || Some(db.machines["c"].short_name().to_string());
+    for id in ["a", "b"] {
+        assert_eq!(starts(&db, id, &c), [(2, 8, name())], "{id}");
+    }
+    assert_eq!(starts(&db, "p", &c), [], "the panel sets its force");
+    let p = start("start", "p", 4);
+    assert_eq!(starts(&db, "a", &p), [], "nobody knows its grams");
+    assert_eq!(starts(&db, "p", &p), [(5, 4, None)]);
+}
+
+/// A name nobody has, a circle, both fields at once and a machine without a
+/// force scale are errors of the data. So is `worked_out_from` in a file.
+#[test]
+fn a_wrong_source_of_starts_is_refused() {
+    let (a, plain) = (machine("a", ""), "");
+    let of = |field: &str, id: &str| format!("{field} = \"{id}\"\n");
+    let both = LIKE_A.to_string() + FROM_A;
+    for (b, c, says) in [
+        (of("starts_like", "x"), plain.into(), "does not exist"),
+        (of("starts_from", "x"), plain.into(), "does not exist"),
+        (of("starts_like", "b"), plain.into(), "a circle: b, b"),
+        (
+            of("starts_from", "c"),
+            of("starts_like", "b"),
+            "a circle: b, c, b",
+        ),
+        (both, plain.into(), "only one of them"),
+    ] {
+        let (b, c) = (machine("b", &b), machine("c", &c));
+        let e = load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &a),
+            ("machines/b.toml", &b),
+            ("machines/c.toml", &c),
+        ])
+        .unwrap_err();
+        assert_eq!(e.path, "machines/b.toml");
+        assert!(e.message.contains(says), "{e}");
+    }
+    let panel = machine("b", FROM_A)
+        .split("[force]")
+        .next()
+        .unwrap()
+        .to_string();
+    let e = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &a),
+        ("machines/b.toml", &panel),
+    ]);
+    assert!(e.unwrap_err().message.contains("need a [force]"));
+    let told = start("start", "a", 4) + "worked_out_from = \"x\"\n";
+    let told = ty("t", &told);
+    assert!(
+        load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &a),
+            ("types/t.toml", &told)
+        ])
+        .is_err()
+    );
+}
+
+/// 210 g and 300 g at the top are 0.7: what comes out whole does not fall one
+/// step through the rounded numbers of the scales, and nothing is rounded up.
+#[test]
+fn whole_results_stay_whole() {
+    let db = Database::shipped();
+    for force in 1..=33_u32 {
+        let four = start("start", "silhouette-cameo-4", force as u8);
+        let got = starts(&db, "silhouette-cameo-5", &four);
+        let want = (force * 7 / 10).max(1) as u8;
+        assert_eq!((got[0].0, got[0].1), (5, want), "force {force}");
+    }
+}
+
+/// A start value that a machine takes with the same number must fit its own
+/// range; one that is worked out always does.
+#[test]
+fn a_taken_start_fits_the_machine() {
+    let small = |from: &str| {
+        machine("b", from)
+            .replace("range = [1, 10]", "range = [1, 5]")
+            .replace(
+                "{ value = 5, grams = 50.0 }, { value = 10, grams = 100.0 }",
+                "{ value = 3, grams = 30.0 }, { value = 5, grams = 50.0 }",
+            )
+            .replace(
+                "{ value = 5, mm_s = 50.0 }, { value = 10, mm_s = 100.0 }",
+                "{ value = 3, mm_s = 30.0 }, { value = 5, mm_s = 50.0 }",
+            )
+    };
+    let load_with = |from: &str, force: u8| {
+        load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &machine("a", "")),
+            ("machines/b.toml", &small(from)),
+            ("types/t.toml", &ty("t", &start("start", "a", force))),
+        ])
+    };
+    load_with(LIKE_A, 4).unwrap();
+    assert_eq!(load_with(LIKE_A, 8).unwrap_err().path, "types/t.toml");
+    let db = load_with(FROM_A, 8).unwrap();
+    assert_eq!(starts(&db, "b", &start("start", "a", 8))[0].1, 5, "its top");
+}
+
+/// Every blade to pick by name, value for value as the report on blade
+/// offsets has it (docs/protocol/research/blade-offsets.md, "Blades to pick
+/// by name").
+#[test]
+fn the_blades_to_pick_by_name_are_those_of_the_report() {
+    let db = Database::shipped();
+    let all = Materials::new(vec![db], Default::default());
+    let named: Vec<_> = (all.named_blades())
+        .map(|b| {
+            (
+                b.name.as_str(),
+                b.angle_deg,
+                b.offset_mm.unwrap(),
+                b.shank_mm,
+            )
+        })
+        .collect();
+    let report = [
+        ("GCC black cap", Some(50.0), 0.175, Some(2.0)),
+        ("GCC green cap", Some(60.0), 0.5, Some(2.0)),
+        ("Graphtec CB09", None, 0.45, Some(0.9)),
+        ("Graphtec CB15U", None, 0.75, Some(1.5)),
+        ("Mimaki SPB-0001", None, 0.3, Some(1.5)),
+        ("Mimaki SPB-0003", None, 0.15, Some(1.5)),
+        ("Mimaki SPB-0005", None, 0.75, Some(1.5)),
+        ("Mimaki SPB-0006", None, 0.75, Some(1.5)),
+        ("Mimaki SPB-0030", None, 0.3, Some(1.5)),
+        // The numbers of the packet come first.
+        ("Roland ZEC-U3017", Some(45.0), 0.175, Some(2.0)),
+        ("Roland ZEC-U3050", Some(60.0), 0.5, Some(2.0)),
+        ("Roland ZEC-U3075", Some(60.0), 0.75, Some(2.0)),
+        ("Roland ZEC-U3100", Some(60.0), 1.0, Some(2.0)),
+        ("Roland 30° replacement blade", Some(30.0), 0.25, Some(2.0)),
+        ("Roland 35° blade", Some(35.0), 0.25, Some(2.0)),
+        ("Roland 45° blade", Some(45.0), 0.25, Some(2.0)),
+        ("Roland 60° replacement blade", Some(60.0), 0.25, Some(2.0)),
+        ("Siser 45° blade", Some(45.0), 0.25, None),
+        ("Siser 60° blade", Some(60.0), 0.25, None),
+        ("Summa 391-231", Some(60.0), 0.5, Some(1.5)),
+        ("Summa 391-358", Some(55.0), 0.9, Some(2.0)),
+        ("Summa red cap", Some(36.0), 0.43, Some(1.5)),
+    ];
+    assert_eq!(named, report);
+    for b in all.named_blades() {
+        let text = [Some(&b.name), b.suits.as_ref(), b.note.as_ref()];
+        for t in text.into_iter().flatten() {
+            // No source, and no name of a trade mark as a sign.
+            for word in ["manual", "http", "guide", "source", "®", "™", "\u{2014}"] {
+                assert!(!t.to_lowercase().contains(word), "{}: {t}", b.id);
+            }
+        }
+        assert!(b.suits.as_ref().unwrap().len() <= 24, "{}", b.id);
+    }
+    // They say nothing about a blade that is only an angle.
+    assert!(all.named_blades().all(|b| b.offsets.is_empty()));
+}
+
+/// A blade to pick by name needs its offset and what it is for.
+#[test]
+fn a_named_blade_is_whole() {
+    let blade = |more: &str| {
+        let text = format!("id = \"b\"\nname = \"Acme X1\"\n{more}");
+        load(&[MANIFEST, ("blades/b.toml", &text)])
+    };
+    let whole = "maker = \"Acme\"\noffset_mm = 0.5\nsuits = \"card\"\n";
+    assert_eq!(blade(whole).unwrap().blades["b"].offset_mm, Some(0.5));
+    assert!(blade("").unwrap().blades["b"].maker.is_none());
+    for wrong in [
+        "offset_mm = 0.5\n",
+        "note = \"n\"\n",
+        "maker = \"Acme\"\nsuits = \"card\"\n",
+        "maker = \"Acme\"\noffset_mm = 0.5\n",
+        "maker = \"Acme\"\noffset_mm = 0.0\nsuits = \"card\"\n",
+        "maker = \"Acme\"\noffset_mm = 2.5\nsuits = \"card\"\n",
+        "maker = \"Other\"\noffset_mm = 0.5\nsuits = \"card\"\n",
+        "maker = \"Acme\"\noffset_mm = 0.5\nsuits = \"card\"\nshank_mm = 0.0\n",
+        "maker = \"Acme\"\noffset_mm = 0.5\nsuits = \"card\"\n[[offsets]]\nprofiles = [\"m\"]\noffset_mm = 0.5\n",
+    ] {
+        assert!(blade(wrong).is_err(), "{wrong}");
+    }
 }

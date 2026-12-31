@@ -313,6 +313,8 @@ fn blade_defaults_to_the_first_blade_of_the_machine_file() {
         profiles: vec![],
         blades: vec!["silhouette-ratchet".into(), "silhouette-premium".into()],
         mapping: "m1".into(),
+        starts_like: None,
+        starts_from: None,
         force: None,
         speed: None,
     };

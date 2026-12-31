@@ -431,7 +431,7 @@ fn a_pen_of_no_name_is_any_pen() {
 
 #[test]
 fn without_names_the_check_reads_as_before() {
-    let mut b = bench(JINKA);
+    let mut b = bench(CAMEO);
     let two = b.step("pen");
     let three = b.step("blade");
     let four = b.step("blade");
@@ -821,16 +821,45 @@ fn a_stored_job_of_0_4_0_runs_again() {
         swap(&checks[1].hand_actions),
         Some("Take out the blade and put in the pen.")
     );
-    // The machine has two blades since: the job cut with the first one.
+    // The machine has two blades since: the job cut with the first one. The
+    // file has a number for its cap, and a Jinka has none.
     let sixty = b.blade(60.0, 0.38);
     let m = b.m.clone();
     b.s.put_tool_in(&m, &sixty).unwrap();
     let checks = run_again(&b);
     assert_eq!(
         swap(&checks[0].hand_actions),
-        Some("Take out the 60° blade and put in the 45° blade (set to 2).")
+        Some("Take out the 60° blade and put in the 45° blade.")
     );
     assert_eq!(b.sent()[2..], bytes(&kept.frozen));
+}
+
+/// The kept file of a job with strokes cut as outlines, bridges and a pen
+/// step, made with kurbo 0.13.1. The lines of the design are other points on
+/// the same edges since. The job sends the bytes it sent then: it is never
+/// planned again from the design.
+#[test]
+fn a_stored_job_of_the_old_outlines_sends_the_same_bytes() {
+    let fixture = include_bytes!("../fixtures/job-0.5.0.fcjob");
+    let mut entries = unpack(fixture);
+    let old: Value = serde_json::from_slice(entry(&mut entries, "job.json")).unwrap();
+    let mut b = bench(JINKA);
+    let id = MachineId(old["machine"].as_str().unwrap().into());
+    let m = b.s.machines.list.iter_mut().find(|m| m.id == b.m).unwrap();
+    m.id = id.clone();
+    b.s.machines.save(b.d.config.path()).unwrap();
+    b.m = id;
+    let file = stored::path(b.d.config.path(), ID).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, fixture).unwrap();
+    run_again(&b);
+    let steps: Vec<Vec<u8>> = entries
+        .iter()
+        .filter(|(name, _)| name.ends_with(".bin"))
+        .map(|(_, data)| data.clone())
+        .collect();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(b.sent(), steps);
 }
 
 /// A machine without tools writes what 0.4.0 wrote, so that one reads it.
@@ -2192,7 +2221,7 @@ fn the_cap_of_another_blade_is_not_named() {
     };
     let turned = Some("Turn the blade cap from 3 to 5.".to_string());
     // The job ran before the machine had a list.
-    let mut b = bench(JINKA);
+    let mut b = bench(CAMEO);
     b.step_mut(1).blade_setting = Some(3);
     b.run(b.frozen());
     b.step_mut(1).blade_setting = Some(5);
@@ -2611,7 +2640,7 @@ fn removing_the_pen_known_by_name_forgets_it_too() {
 #[test]
 fn a_cap_switched_off_is_not_asked_for() {
     let cap = |c: &Check| c.hand_actions.iter().find(|l| l.contains("cap")).cloned();
-    let mut b = bench(JINKA);
+    let mut b = bench(CAMEO);
     b.blade(60.0, 0.38);
     let (m, first) = (b.m.clone(), b.first());
     b.cuts_with(&first);
@@ -2660,7 +2689,7 @@ fn logged_caps(b: &Bench) -> (Option<u8>, Option<u8>) {
 /// The same for a kept job that runs again.
 #[test]
 fn run_it_again_asks_for_no_cap_that_is_gone() {
-    let mut b = bench(JINKA);
+    let mut b = bench(CAMEO);
     let sixty = b.blade(60.0, 0.38);
     let (m, first) = (b.m.clone(), b.first());
     b.cuts_with(&first);
@@ -2836,4 +2865,120 @@ fn a_window_follows_the_tools_of_another() {
         follow(&mut a);
         assert_eq!(a.machine().blade.as_deref(), Some(&*sixty));
     }
+}
+
+/// On a cutter whose panel sets the force the start check says what to set
+/// there, also when the job runs again. The kept job has no line, so an older
+/// FlatCraft reads it.
+#[test]
+fn the_check_says_what_to_set_on_the_panel() {
+    let mut b = bench(JINKA);
+    let to = json!({ "id": "adhesive-vinyl-permanent" });
+    run(&mut b.s, "job.set_material", to);
+    let pen = b.step("pen");
+    let job = b.frozen();
+    write(&b, &job);
+    let want = "Set on the panel: about 70 g and 200 mm/s. Let the blade stick out 0.15 mm.";
+    assert_eq!(job.steps[0].panel.as_deref(), Some(want));
+    assert_eq!(job.steps[1].step.id.0, pen);
+    let lines = |checks: &[Check]| -> Vec<Option<String>> {
+        checks.iter().map(|c| c.panel.clone()).collect()
+    };
+    let both = [Some(want.to_string()), None];
+    assert_eq!(lines(&b.run(job)), both, "a pen has none");
+    assert_eq!(lines(&run_again(&b)), both);
+    change(&b, |job| {
+        for step in job["steps"].as_array_mut().unwrap() {
+            assert!(step.get("panel").is_none());
+        }
+    });
+
+    let b = bench(CAMEO);
+    assert_eq!(b.frozen().steps[0].panel, None);
+}
+
+/// A job of the design as it is sent, with every line of its check.
+fn as_sent(b: &Bench) -> FrozenJob {
+    freeze(&b.s, b.s.doc().id(), &b.machine(), None, None).unwrap()
+}
+
+/// No number of a cap in a job of an HPGL cutter: not that of the material,
+/// and not one a step has from before.
+#[test]
+fn an_hpgl_job_names_no_number_of_a_cap() {
+    let mut b = bench(JINKA);
+    for setting in [None, Some(3), Some(5)] {
+        b.step_mut(1).blade_setting = setting;
+        let job = as_sent(&b);
+        assert_eq!(job.steps[0].tool.setting(), None, "{setting:?}");
+        assert_eq!(job.steps[0].blade_depth, None, "{setting:?}");
+        let c = b.run(job).remove(0);
+        assert!(!c.hand_actions.iter().any(|l| l.contains("cap")), "{c:?}");
+        assert!(!c.values.contains("blade"), "{}", c.values);
+        assert_eq!(logged_caps(&b), (None, None));
+    }
+    b.blade(60.0, 0.38);
+    let first = b.first();
+    b.cuts_with(&first);
+    let tool = as_sent(&b).steps[0].tool.clone();
+    assert_eq!((tool.setting(), tool.name()), (None, Some("45° blade")));
+}
+
+/// The start check has a row for the blade only when it can say something:
+/// not for a nameless one without a cap.
+#[test]
+fn the_check_knows_when_the_blade_has_no_line() {
+    let check = |b: &Bench| b.run(as_sent(b)).remove(0);
+    let mut b = bench(JINKA);
+    assert!(!check(&b).names_tool);
+    b.blade(60.0, 0.38);
+    let first = b.first();
+    b.cuts_with(&first);
+    assert!(check(&b).names_tool);
+    assert!(check(&bench(CAMEO)).names_tool);
+}
+
+/// A job kept with a number, from before: the check of the next run has none,
+/// with a list and without. What the old entry says stays.
+#[test]
+fn a_kept_hpgl_job_with_a_number_asks_for_no_cap() {
+    for listed in [false, true] {
+        let mut b = bench(JINKA);
+        if listed {
+            b.blade(60.0, 0.38);
+            let first = b.first();
+            b.cuts_with(&first);
+        }
+        let mut job = as_sent(&b);
+        let step = &mut job.steps[0];
+        let name = step.tool.name().map(str::to_string);
+        step.tool = ToolLine::of(Tool::Blade, Some(3), None).named(name);
+        step.blade_depth = Some(3);
+        write(&b, &job);
+        let c = run_again(&b).remove(0);
+        assert_eq!(c.tool.setting(), None, "{listed}");
+        assert!(!c.hand_actions.iter().any(|l| l.contains("cap")), "{c:?}");
+        assert_eq!(logged_caps(&b), (None, None), "{listed}");
+        assert_eq!(b.sent(), bytes(&job), "{listed}");
+        let kept = repeat::read(b.d.config.path(), ID).unwrap();
+        assert_eq!(kept.frozen.steps[0].blade_depth, Some(3));
+    }
+}
+
+/// The number was never sent: with a cap and without one, the same bytes.
+#[test]
+fn the_cap_changes_no_byte_of_an_hpgl_job() {
+    let mut b = bench(JINKA);
+    let alone = bytes(&as_sent(&b));
+    b.blade(60.0, 0.38);
+    let (m, first) = (b.m.clone(), b.first());
+    b.cuts_with(&first);
+    let without = bytes(&as_sent(&b));
+    b.s.change_tool(&m, &first, ToolChange::NumberedCap(true))
+        .unwrap();
+    b.step_mut(1).blade_setting = Some(7);
+    let job = as_sent(&b);
+    assert_eq!(job.steps[0].blade_depth, Some(7));
+    assert_eq!(bytes(&job), without);
+    assert_eq!(alone, without);
 }

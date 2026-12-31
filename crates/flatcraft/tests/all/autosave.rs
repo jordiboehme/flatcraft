@@ -13,6 +13,7 @@ use common::{AppHarness, app_mut, harness_with, import_square, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Action;
+use flatcraft_engine::handwriting::hands::{Hand, HandId};
 use flatcraft_engine::recovery;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -100,6 +101,100 @@ fn a_change_is_copied_after_the_interval_and_removed_on_save() {
     w.h.step();
     assert!(copies(&w.copies).is_empty(), "gone in the next frame");
     assert!(names(&w.copies).is_empty(), "{:?}", names(&w.copies));
+}
+
+/// Arrow keys move something beside a group by shape when the copy is due: it
+/// is taken right after the keys, with the group at its new places. Another
+/// design does not wait for them.
+#[test]
+fn the_copy_waits_for_the_end_of_a_run_of_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window(&dir);
+    let run = |w: &Window, id: &str, params| {
+        let mut s = w.s.lock().unwrap();
+        s.execute(id, params, Origin::User).unwrap();
+    };
+    import_square(&w.s);
+    let other = w.s.lock().unwrap().doc().id();
+    run(&w, "document.new", json!({}));
+    let (a, b) = (import_square(&w.s), import_square(&w.s));
+    let away = json!({ "ids": [b], "dx_mm": 40.0, "dy_mm": 0.0 });
+    run(&w, "object.move", away);
+    let own = json!({ "x": 10.0, "y": 10.0, "w": 70.0, "h": 70.0 });
+    let made = json!({ "ids": [a], "fit": "shapes", "frame": own });
+    run(&w, "group.auto_arrange", made);
+    w.wait(0);
+    let key = json!({ "ids": [b], "dx_mm": 1.0, "dy_mm": 0.0, "coalesce_key": "nudge-1" });
+    // The window is in a run of keys, as Layout has it while one is held.
+    app_mut(&mut w.h).ui.prepare.nudge = Some(flatcraft::ui::prepare::Nudge {
+        doc_id: w.s.lock().unwrap().doc().id(),
+        ids: vec![b],
+        burst: 1,
+        last: *w.clock.lock().unwrap() + Duration::from_secs(31),
+    });
+    run(&w, "object.move", key);
+    assert!(w.s.lock().unwrap().is_moving());
+    w.wait(31);
+    assert_eq!(copies(&w.copies), [other.to_string()], "during the moves");
+    w.wait(2);
+    w.wait(0);
+    assert_eq!(copies(&w.copies).len(), 2);
+}
+
+/// A hand got a new name and the document did not change: its copy says the
+/// old name no more.
+#[test]
+fn a_new_name_of_a_hand_reaches_the_copy() {
+    use flatcraft_core::handwriting::{HandRef, Handwriting, Line};
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window(&dir);
+    import_square(&w.s);
+    let hand = Hand {
+        id: HandId::parse("cccccccccccc").unwrap(),
+        name: "Erika".into(),
+        passed: 1,
+        tries: 2,
+        sample: None,
+        letters_from: "Erika".into(),
+        model: None,
+    };
+    let id = {
+        let mut s = w.s.lock().unwrap();
+        s.update_prefs(|p| p.handwriting.add(hand.clone())).unwrap();
+        let doc = &mut s.doc_mut().document;
+        doc.objects[0].handwriting = Some(Handwriting {
+            lines: vec![Line {
+                words: "Hi".into(),
+                strokes: 1,
+                model: "Erika".into(),
+                hard_to_read: false,
+            }],
+            size_mm: 8.0,
+            line_spacing: 1.0,
+            align: flatcraft_core::text::Align::Left,
+            neatness: 0.5,
+            baseline: [0.0, 0.0],
+            hand: Some(HandRef {
+                id: "cccccccccccc".into(),
+                name: "Erika".into(),
+            }),
+        });
+        s.doc().id()
+    };
+    let copy = |w: &Window| {
+        let bytes = std::fs::read(w.copies.join(format!("{id}.flatcraft"))).unwrap();
+        let archive = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
+        archive.project.to_string()
+    };
+    w.wait(31);
+    assert!(copy(&w).contains("\"name\":\"Erika\""));
+    let renamed = |s: &mut flatcraft_engine::Session| {
+        s.update_prefs(|p| assert!(p.handwriting.rename(&hand.id, "Friend")))
+    };
+    renamed(&mut w.s.lock().unwrap()).unwrap();
+    w.wait(31);
+    let text = copy(&w);
+    assert!(text.contains("Friend") && !text.contains("Erika"), "{text}");
 }
 
 #[test]

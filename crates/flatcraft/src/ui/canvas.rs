@@ -1525,8 +1525,11 @@ pub fn show(
     ui: &mut Ui,
     rect: Rect,
     snap: &Snapshot,
-    st: &mut PrepareState,
-    cut: &mut super::cut::CutState,
+    (st, cut, earlier): (
+        &mut PrepareState,
+        &mut super::cut::CutState,
+        &mut super::earlier::EarlierUi,
+    ),
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
@@ -1823,6 +1826,8 @@ pub fn show(
     {
         draw_note(&painter, rect, super::kept::NO_PLAN, t);
     }
+    // Under the design and everything that is picked or snapped to.
+    earlier.paint(&painter, &view, mat_rgb, &snap.earlier);
     let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
         super::offset_preview::greyed(snap, p, &st.offset_preview)
     });
@@ -1932,10 +1937,18 @@ pub fn show(
     );
     let mut did_not_fit = Vec::new();
     if let Some(p) = st.panel.as_ref() {
+        // By shape, once it is worked out and still holds. Until then, and when
+        // it is not better, by boxes.
+        let by_shape = super::arrange::shape_ask(&mut st.auto_plan, snap, p)
+            .and_then(|ask| st.shape_preview.shown_for(&ask))
+            .filter(|shown| shown.saved().is_some());
         // Packed once per change, for the ghosts, the fixed objects and
         // the ones that do not fit alike.
         let preview = st.auto_plan.preview(snap, p);
-        if let Some((plan, _)) = preview {
+        if let Some(shown) = by_shape {
+            // Pieces go into the bays of what stays: its box says nothing here.
+            did_not_fit = shown.did_not_fit();
+        } else if let Some((plan, _)) = preview {
             draw_fixed(
                 &painter,
                 snap,
@@ -1946,13 +1959,11 @@ pub fn show(
             );
             did_not_fit.clone_from(&plan.did_not_fit);
         }
-        draw_ghosts(
-            &painter,
-            snap,
-            &view,
-            mat_rgb,
-            &super::arrange::ghosts_with(snap, p, preview),
-        );
+        let ghosts = match by_shape {
+            Some(shown) => shown.ghosts().to_vec(),
+            None => super::arrange::ghosts_with(snap, p, preview),
+        };
+        draw_ghosts(&painter, snap, &view, mat_rgb, &ghosts);
     }
     if let Some(rings) = &offset_rings {
         draw_outline_ghosts(&painter, &view, rings, t.accent_layout);
@@ -2000,6 +2011,10 @@ pub fn show(
     // Over the selection box, which would hide the outline otherwise.
     draw_did_not_fit(&painter, snap, &view, t.danger, &did_not_fit);
     auto_group::draw_overflow(&painter, snap, &view, t.warn);
+    // The boxes are those of before a drag.
+    if st.drag.is_none() {
+        super::earlier::mark_too_near(&painter, snap, &view, t.warn, |_| None);
+    }
     if let Some(tool) = &st.frame_tool {
         auto_group::draw_tool(&painter, rect, &view, tool, t);
     } else if st.text_tool {
@@ -2024,6 +2039,10 @@ pub fn show(
             }
             super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
+    } else if snap.inside.is_none()
+        && let Some(text) = super::earlier::lies_elsewhere(snap)
+    {
+        draw_note(&painter, rect, text, t);
     }
     // The first line of a new handwriting takes the place of its marker.
     if writing.is_none() || !st.handwriting.writes_new(snap.doc_id) {
@@ -2177,6 +2196,15 @@ pub(crate) fn draw_mat(
     t: &Tokens,
 ) -> ([u8; 3], Color32) {
     let m = MediaDraw {
+        roll,
+        ..media_of(snap)
+    };
+    draw_media(painter, rect, view, m, show_grid, t)
+}
+
+/// The media of `snap`.
+pub(crate) fn media_of(snap: &Snapshot) -> MediaDraw {
+    MediaDraw {
         mat_rect: snap
             .mat
             .as_ref()
@@ -2189,11 +2217,10 @@ pub(crate) fn draw_mat(
             .mat
             .as_ref()
             .map(|m| (m.grid.width_mm, m.grid.height_mm)),
-        roll,
+        roll: snap.roll,
         guide: snap.roll_is_guide(),
         mat_rgb: mat_rgb(snap),
-    };
-    draw_media(painter, rect, view, m, show_grid, t)
+    }
 }
 
 /// What [`draw_media`] draws: a mat (its rect, the cutting area and the
@@ -3385,7 +3412,7 @@ fn item_outline(
     let mut lines: Vec<Vec<kurbo::Point>> = Vec::new();
     for p in paths.iter() {
         let mut start = kurbo::Point::ZERO;
-        kurbo::flatten(p.path.iter(), OUTLINE_TOLERANCE_MM, |el| match el {
+        flatcraft_path::flatten::lines(p.path.iter(), OUTLINE_TOLERANCE_MM, |el| match el {
             kurbo::PathEl::MoveTo(q) => {
                 start = q;
                 lines.push(vec![q]);
@@ -3469,11 +3496,16 @@ pub(crate) fn draw_did_not_fit(
 ) {
     for id in ids {
         if let Some(b) = unit_arrange_box(snap, *id) {
-            let r = view.rect_to_screen(b);
-            painter.rect_filled(r, 0.0, danger.gamma_multiply(0.12));
-            painter.rect_stroke(r, 0.0, Stroke::new(2.0, danger), egui::StrokeKind::Outside);
+            mark_box(painter, view.rect_to_screen(b), danger);
         }
     }
+}
+
+/// Marks the box `r` on screen as a problem in `colour`: a faint fill and an
+/// outline.
+pub(crate) fn mark_box(painter: &egui::Painter, r: Rect, colour: Color32) {
+    painter.rect_filled(r, 0.0, colour.gamma_multiply(0.12));
+    painter.rect_stroke(r, 0.0, Stroke::new(2.0, colour), egui::StrokeKind::Outside);
 }
 
 /// Draws the would-be outlines of the Offset card: each ring a closed
@@ -3853,7 +3885,7 @@ fn hidden_box(r: Rect) -> Rect {
 /// The title of the card over a hidden selection's box.
 pub const HIDDEN_TITLE: &str = "Hidden";
 /// What the card over a hidden selection's box says.
-pub const HIDDEN_CARD: &str = "This selection is hidden, so its box has no handles and a drag does not move it. Show it again with the eye on its row in Objects to move or resize it on the mat, or type its position and size in the fields.";
+pub const HIDDEN_CARD: &str = "This selection is hidden, so its box has no handles and a drag does not move it.\nShow it again with the eye on its row in Objects to move or resize it on the mat, or type its position and size in the fields.";
 
 /// Over a handle or the rotate zone (and not dragging): its cursor and
 /// its card. Over the box of a hidden selection: why it has no handles.
@@ -3926,7 +3958,7 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
                     });
                 (corner(i), card)
             };
-            let card = format!("{card} {}", SNAPPING_HANDLE_NOTE.as_str());
+            let card = super::groups::with_more(card, &SNAPPING_HANDLE_NOTE);
             let above = matches!(i, 0 | 1 | 4);
             super::groups::card_at_pointer(resp, title, &card, None, above);
             return;
@@ -3948,7 +3980,10 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             };
             let card = super::tools::Setting::ScaleHandle.card();
             if auto_group::scales_about_centre(snap, &ids) {
-                let card = format!("{card} {}", auto_group::COPY_CENTRE_NOTE);
+                let card = crate::ui::groups::with_note(
+                    card,
+                    &format!(" {}", auto_group::COPY_CENTRE_NOTE),
+                );
                 let above = matches!(i, 0 | 1 | 4);
                 super::groups::card_at_pointer(resp, title, &card, aspect_lock(snap, &ids), above);
                 return;
@@ -4269,8 +4304,10 @@ pub(crate) fn nudge_keys(
         {
             n.burst
         }
-        Some(n) => n.burst + 1,
-        None => 1,
+        _ => {
+            st.nudges += 1;
+            st.nudges
+        }
     };
     st.nudge = Some(Nudge {
         doc_id: snap.doc_id,

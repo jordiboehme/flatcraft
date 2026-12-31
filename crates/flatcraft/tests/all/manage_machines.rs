@@ -980,6 +980,8 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         hpgl_speed: None,
         again_of: None,
         test_cut: false,
+        designs: Vec::new(),
+        reached: None,
         rating: None,
         recipe: None,
         notes: Vec::new(),
@@ -1187,7 +1189,7 @@ fn the_format_of_file_output_switches_to_hpgl_and_keeps_the_folder() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(manage::FORMAT_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(manage::FORMAT_CARD))
             .next()
             .is_some(),
         "the Format row has its card"

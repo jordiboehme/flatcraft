@@ -61,7 +61,7 @@ pub const WORKED_CARD: &str = "Cut through, backing fine. FlatCraft keeps it, an
 /// The card of Worked for an HPGL job, here and as the card of "This
 /// counts as: Worked" in the question (ruling X2): an HPGL cut is kept,
 /// but it is no setting.
-pub const WORKED_HPGL: &str = "Cut through, backing fine. FlatCraft keeps this cut in the journal. It does not become your setting: an HPGL cutter takes its force from its own panel, so FlatCraft cannot know it.";
+pub const WORKED_HPGL: &str = "Cut through, backing fine. FlatCraft keeps this cut in the journal. It does not become your setting.\nAn HPGL cutter takes its force from its own panel, so FlatCraft cannot know it.";
 pub const TOO_DEEP: &str = "Too deep";
 pub const TOO_DEEP_CARD: &str = "It cut into the backing or the mat. FlatCraft keeps it as too deep and suggests less force next time.";
 pub const MORE_TAP: &str = "More...";
@@ -72,7 +72,7 @@ pub const RATE_TAP: &str = "Rate...";
 pub const RATE_TAP_CARD: &str = "Opens How did it go? for this cut. It has several blade steps or a force ladder, so each one gets its own answer.";
 /// The thanks note's button.
 pub const CHANGE_TAP: &str = "Change...";
-pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone.";
+pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note.\nClicked the wrong one? No worries, it happens to everyone.";
 /// The end note's text once a one-tap rating is kept.
 pub const THANKS: &str = "Thanks! FlatCraft will remember.";
 /// [`THANKS`] when the cut worked and is the setting now.
@@ -86,7 +86,7 @@ pub const NOT_IN_JOURNAL: &str =
 pub const NOTHING_TO_RATE: &str = "This cut has nothing to rate: no blade step cut a design.";
 
 /// The card of "This counts as" (spec Part 9).
-pub const COUNTS_AS_HINT: &str = "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat. Other: not about force, so it stays in your log but does not move anything.";
+pub const COUNTS_AS_HINT: &str = "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat.\nOther: not about force, so it stays in your log but does not move anything.";
 /// The line under a block that went through only in places with a cut
 /// backing or mat.
 pub const UNEVEN: &str = "Through in some places and into the backing in others: that is uneven pressure (the mat, the blade or a bit of dirt), not the force.";
@@ -113,9 +113,13 @@ pub const ANSWER_FIRST: &str = "Answer the questions of every step first: did it
 pub const RATE_A_SQUARE: &str =
     "Rate at least one square of the ladder first, or Cancel and rate it later.";
 /// The card of the Job card's button that opens the question.
-pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a cut that worked becomes your setting, and every answer teaches FlatCraft. An export for another app only goes into your log: that app set the values, so it changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel. Your answer stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
+pub const ASK_HINT: &str = "Asks how this cut went: did it go through, and is the backing or mat cut?\nWhat worked on a job FlatCraft wrote for your plotter becomes your setting. An export or an HPGL job changes no setting: the other app or the cutter's own panel sets the force. Answers stay on this computer. Agents read them, only you rate.";
+/// [`ASK_HINT`] with the cut `e` it asks about.
+pub fn ask_card(e: &CutEntry) -> String {
+    super::groups::with_note(ASK_HINT, &format!(" The cut: {}.", cut_text(e)))
+}
 /// The card of Save.
-pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel.";
+pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. A step that worked becomes your setting for this material and machine.\nThat counts for jobs FlatCraft wrote for your plotter. The other steps teach it where the material cuts. An export or an HPGL job changes no setting: the other app or the cutter's own panel sets the force.";
 /// The card of Cancel.
 pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: in Prepare, under Cut values in Layout or with Rate... in Jobs.";
 
@@ -125,21 +129,21 @@ const THROUGH_PLACES_HINT: &str =
 const THROUGH_NO_HINT: &str =
     "The blade only scratched the top, or did not touch it: nothing comes out.";
 const BACKING_NO_HINT: &str = "The backing sheet (or the mat) is whole: no mark, or only a faint line you see in the light. That is the sweet spot.";
-const BACKING_YES_HINT: &str = "The blade went into the backing sheet (or the mat): a cut, or a groove you can feel with a nail. The blade pushed too hard.";
+const BACKING_YES_HINT: &str = "The blade went into the backing sheet (or the mat): a cut, or a groove you can feel with a nail.\nThe blade pushed too hard.";
 /// Why the second question is dimmed after "No".
 const BACKING_WHY_NOT: &str =
     "It did not cut through, so the blade never reached the backing. Nothing to ask here.";
-const SOMETHING_ELSE_HINT: &str = "Tick it when the cut went wrong for another reason than force: the material tore or dragged, or the cut is in the wrong place. It counts as Other: it stays in your log, but it does not move your setting or the suggestion.";
-const MORE_HINT: &str = "Shows the blade depth you used, \"I just put in a new blade\" and a note. Leave it folded when the blade cap was where the job said.";
-const DEPTH_HINT: &str = "The number you turned the blade cap to for this cut, when it was not the one the job said. FlatCraft keeps it with the cut.";
+const SOMETHING_ELSE_HINT: &str = "Tick it when the cut went wrong for another reason than force. It does not move your setting or the suggestion.\nFor example the material tore or dragged, or the cut is in the wrong place. It counts as Other and stays in your log.";
+const MORE_HINT: &str = "Shows the blade depth you used, \"I just put in a new blade\" and a note.\nLeave it folded when the blade cap was where the job said.";
+const DEPTH_HINT: &str = "The number you turned the blade cap to for this cut, when it was not the one the job said.\nFlatCraft keeps it with the cut.";
 /// The depth field's card while the depth of the cut is not known.
-pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this cut. If you know the number you turned the blade cap to, enter it; else leave the field empty.";
+pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this cut. Enter the number you turned the blade cap to, if you know it.\nElse leave the field empty.";
 const DEPTH_AUTO_WHY: &str = "This blade has no numbered cap (or FlatCraft does not know it), so there is no number to give.";
-const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
+const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut.\nFlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
 const NEW_BLADE_WHY: &str =
     "This cut names no machine of yours, so there is no blade to note. Pick the blade in Machines.";
 const NOTE_HINT: &str = "What you want to remember about this cut: the roll, the room, what to change next time. It stays with the cut on this computer.";
-const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for this step in its design. It walks you through the mat, the blade and the material, one check at a time.";
+const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for this step in its design.\nIt walks you through the mat, the blade and the material, one check at a time.";
 const NOT_THROUGH_HINT: &str = "The square stays in the material: the blade needs more force.";
 const THROUGH_FINE_HINT: &str =
     "The square comes out and the backing (or the mat) is whole: this force works.";
@@ -147,7 +151,7 @@ const BACKING_CUT_HINT: &str =
     "The square comes out, but the backing (or the mat) is cut or scored: too much force.";
 const SKIP_HINT: &str =
     "Not rated: you cannot tell, or did not look. FlatCraft stores nothing for this square.";
-const GRID_HINT: &str = "One row per square of the ladder, each cut a little harder. Pick what each square did; FlatCraft learns where this material cuts. Squares on Skip are not stored.";
+const GRID_HINT: &str = "One row per square of the ladder, each cut a little harder. Pick what each square did.\nFlatCraft learns where this material cuts. Squares on Skip are not stored.";
 
 /// The Job card's button for the newest cut nobody rated yet: "Rate the
 /// cut of 26 Nov 2026", in the local day.
@@ -553,7 +557,7 @@ pub fn rating_card(e: &CutEntry) -> String {
     if !r.note.is_empty() {
         parts.push(format!("Note: {}", r.note));
     }
-    parts.join(" ")
+    crate::ui::groups::kept(&parts.join(" "))
 }
 
 /// The Job card's line: "Last time with this material: 26 Nov 2026, force

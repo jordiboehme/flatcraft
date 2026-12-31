@@ -129,7 +129,7 @@ impl Session {
 
     /// What counts for the open design `doc_id`: the person's pick while it
     /// fits the design, else the machine the window keeps it on.
-    fn choice(&self, doc_id: u64, plotter_id: &str) -> Option<&MachineId> {
+    pub(crate) fn choice(&self, doc_id: u64, plotter_id: &str) -> Option<&MachineId> {
         let fits = |m: &&MachineId| self.machine_with(Some(*m), plotter_id).as_ref() == Some(*m);
         let picked = self.machine_picks.get(&doc_id).filter(fits);
         picked.or_else(|| self.machine_keeps.get(&doc_id).filter(fits))

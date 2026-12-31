@@ -135,6 +135,10 @@ pub struct Detail {
     pub blade: Option<String>,
     /// "Your setting" on the machine.
     pub setting: SettingState,
+    /// On a cutter whose panel sets the force: what to set there
+    /// ([`Session::panel_line`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
     /// A product without a setting whose type has one: "You have a setting
     /// for Adhesive vinyl (permanent): speed 5, force 10."
     pub type_hint: Option<String>,
@@ -439,6 +443,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         material,
         blade: None,
         setting: SettingState::None,
+        panel: s.panel_line(id, plotter),
         type_hint: None,
         pools: Vec::new(),
         disagree: None,
@@ -450,6 +455,9 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         return Ok(d);
     };
     d.blade = s.name_among_several(&t);
+    // What counts here: its own, or taken over from another model.
+    let data = &s.materials.data;
+    d.material.start = data.starts_on(t.file, &d.material.start);
     let Some(fm) = s.fit_material(id) else {
         return Ok(d);
     };

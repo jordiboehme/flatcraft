@@ -12,6 +12,7 @@ const TOO_LARGE: &str = "That would put an object more than 1 km from the mat, o
 /// A command result whose linked copies no longer match (a bug).
 const LINKS_DRIFTED: &str = "That would make linked copies differ from each other, so nothing was changed. This is a bug, please report it.";
 
+use flatcraft_core::auto_arrange::AutoArrange;
 use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
@@ -21,8 +22,11 @@ use flatcraft_import::text::library::FontLibrary;
 use kurbo::Rect;
 use thiserror::Error;
 
-use crate::cutgeom::CutGeometry;
+use crate::auto_group::shapes::Shaping;
+use crate::cut_list::CutList;
+use crate::cutgeom::{CutGeometry, Knife};
 use crate::destination::Goes;
+use crate::earlier::around::Around;
 use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
@@ -157,7 +161,7 @@ fn cut_log_write_error(e: std::io::Error) -> String {
 }
 
 /// Errors of a registry command. The texts are read by people and agents.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum CommandError {
     #[error("Unknown command '{0}'. Ask for the command list to see the available commands.")]
     UnknownCommand(String),
@@ -169,6 +173,11 @@ pub enum CommandError {
     Refused(String),
     #[error("Failed: {0}")]
     Failed(String),
+    /// `object.import` of a DXF drawing that does not name its unit, without
+    /// a `unit`. `size` is its width and height in that unit, for the
+    /// question which one it is.
+    #[error("Refused: {text}")]
+    UnitMissing { text: String, size: [f64; 2] },
 }
 
 pub use crate::job::JobResult;
@@ -189,6 +198,9 @@ pub struct JobSummary {
 /// What the cached cut log was read at: this session's revision, and the
 /// file's length and modification time.
 pub(crate) type CutLogKey = (u64, Option<u64>, Option<std::time::SystemTime>);
+
+/// The cut log as read, with the key and the revision of the presets then.
+type CutLogRead = ((CutLogKey, u64), Arc<crate::cutlog::CutLog>);
 
 /// Media new documents start on when the plotter lists it (see
 /// [`Session::default_media`]).
@@ -239,6 +251,12 @@ pub struct DocState {
     bounds_cache: HashMap<ObjectId, BoundsEntry>,
     /// The burst of coalescing moves whose undo step is the newest one.
     burst: Option<Burst>,
+    /// The groups by shape that wait for the end of a run of moves
+    /// ([`Session::settle_moves`]).
+    waiting: Option<Waiting>,
+    /// The groups by shape are cut from another sheet since a change of the job,
+    /// and its earlier cuts were not read then: the next change plans them.
+    plan_later: bool,
     /// The cut geometry last built for this document, with its key (see
     /// [`DocState::cut_geometry`]). Behind a lock so a reader that holds
     /// the session only for reading can fill it.
@@ -271,6 +289,25 @@ pub struct CacheKey {
     pub material_id: String,
     pub tol: f64,
     pub min_width_mm: f64,
+}
+
+/// Groups by shape that something was moved beside, step by step.
+#[derive(Debug, Clone)]
+struct Waiting {
+    /// What moves, see [`run_of_moves`].
+    run: String,
+    groups: Vec<ObjectId>,
+}
+
+/// The run of moves that a command of the window goes on with: it moves the
+/// same things under one `coalesce_key`, as the arrow keys do. `None` for
+/// everything else, and for an agent, who reads the answer of every move.
+fn run_of_moves(id: &str, params: &serde_json::Value, origin: Origin) -> Option<String> {
+    let moves = origin == Origin::User && matches!(id, "object.move" | "shape.move");
+    let key = params.get("coalesce_key").filter(|key| key.is_string());
+    key.filter(|_| moves)?;
+    let what = ["coalesce_key", "ids", "id", "shapes"].map(|name| params.get(name));
+    Some(format!("{id} {what:?}"))
 }
 
 /// A run of `object.move` calls with one `coalesce_key` that share one
@@ -313,7 +350,7 @@ struct BoundsEntry {
 }
 
 impl BoundsKey {
-    fn of(o: &Object, min_width: crate::cutgeom::Knife) -> Self {
+    fn of(o: &Object, min_width: Knife) -> Self {
         Self {
             geometry: Arc::as_ptr(&o.geometry) as usize,
             transform: o.transform,
@@ -354,6 +391,8 @@ impl Clone for DocState {
             revision: self.revision,
             bounds_cache: self.bounds_cache.clone(),
             burst: self.burst.clone(),
+            waiting: self.waiting.clone(),
+            plan_later: self.plan_later,
             cut_cache: Mutex::new(self.cut_cache_entry()),
             sheet_cache: Mutex::default(),
         }
@@ -361,6 +400,11 @@ impl Clone for DocState {
 }
 
 impl DocState {
+    /// Whether a group by shape in it waits ([`Session::settle_moves`]).
+    pub(crate) fn waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     /// Stable id of this open document.
     pub fn id(&self) -> u64 {
         self.id
@@ -386,6 +430,8 @@ impl DocState {
             revision: 0,
             bounds_cache: HashMap::new(),
             burst: None,
+            waiting: None,
+            plan_later: false,
             cut_cache: Mutex::default(),
             sheet_cache: Mutex::default(),
         }
@@ -496,7 +542,7 @@ impl DocState {
     /// knife whose narrowest feature is `min_width`. Only objects whose
     /// geometry, transform or cut options (or the width) changed since the
     /// last call are computed again.
-    pub fn placed_bounds_all(&mut self, min_width: crate::cutgeom::Knife) -> Vec<Option<Rect>> {
+    pub fn placed_bounds_all(&mut self, min_width: Knife) -> Vec<Option<Rect>> {
         let cache = &mut self.bounds_cache;
         let objects = &self.document.objects;
         let alive: std::collections::HashSet<_> = objects.iter().map(|o| o.id).collect();
@@ -652,6 +698,8 @@ impl DocState {
             revision: self.revision,
             bounds_cache: self.bounds_cache.clone(),
             burst: None,
+            waiting: None,
+            plan_later: false,
             cut_cache: Mutex::new(self.cut_cache_entry()),
             sheet_cache: Mutex::default(),
         }
@@ -917,6 +965,8 @@ pub struct Session {
     pub prefs: Preferences,
     /// The saved machines (`machines.toml`).
     pub machines: Machines,
+    /// The designs collected to be cut together, newest first.
+    pub cut_list: CutList,
     /// The machine the person picked for an open design, by its id
     /// ([`Session::pick_machine`]).
     pub(crate) machine_picks: std::collections::HashMap<u64, crate::machines::MachineId>,
@@ -967,6 +1017,22 @@ pub struct Session {
     coalesce: Option<(String, Vec<ObjectId>)>,
     /// Set by [`Session::watch_prefs_file`] (headless MCP).
     prefs_watch: Option<PrefsWatch>,
+    /// The last [`Session::update_prefs`] could not write: `prefs` may name
+    /// hands that no stored list has.
+    prefs_not_stored: bool,
+    /// A person switched "Allow agents to start jobs" off, and the file
+    /// still has it on ([`Session::store_prefs`]): it stays off until a
+    /// store works.
+    agents_off: bool,
+    /// The hand a person wrote with last (`None` in it is the built-in one),
+    /// while the file does not have it: the next store takes it along.
+    pub(crate) hand_not_stored: Option<Option<crate::handwriting::hands::HandId>>,
+    /// The hands that were removed since this session began: the documents
+    /// open then may still hold an older name of one.
+    hands_gone: Vec<crate::handwriting::hands::Gone>,
+    /// What the person has to know about jobs that FlatCraft did not see the
+    /// end of ([`crate::begun::take_in`]), until it is shown.
+    begun_warning: Option<String>,
     /// The last warning about a broken or unreadable preferences file that
     /// nobody showed yet (see [`Session::take_prefs_warning`]).
     prefs_warning: Option<String>,
@@ -977,12 +1043,15 @@ pub struct Session {
     /// The [`ProfileStore::revision`] the last
     /// [`Session::refresh_arrangements`] saw.
     arranged_profiles: u64,
+    /// The materials it saw: their revision and the default one. They say what
+    /// is cut the other way round.
+    arranged_materials: (u64, String),
     /// The newest finished sends to the simulator, oldest first, at most
     /// [`SIMULATOR_SENDS_KEPT`].
     simulator_sends: std::collections::VecDeque<SimulatorSendNote>,
     /// The cut log as read at a revision and file stamp (see
     /// [`Session::cut_log`]).
-    cut_log_cache: Mutex<Option<(CutLogKey, Arc<crate::cutlog::CutLog>)>>,
+    cut_log_cache: Mutex<Option<CutLogRead>>,
     /// The material database: the shipped tree and the own layer, with the
     /// suggestions asked for so far.
     pub materials: crate::materials::MaterialsState,
@@ -1015,6 +1084,18 @@ pub struct Session {
     /// lock is free while it reads.
     #[doc(hidden)]
     pub journal_reader: JournalReader,
+    /// Where the ticked earlier jobs cut, read off the lock
+    /// ([`crate::earlier::hand_in`]).
+    pub(crate) earlier_known: Vec<Arc<crate::earlier::Known>>,
+    /// The earlier cuts that the running call names itself, only for as long
+    /// as it runs ([`crate::earlier::around::Named`]).
+    pub(crate) earlier_call: Option<Arc<crate::earlier::around::Named>>,
+    /// The outlines of shapes that were packed by shape.
+    pub(crate) outlines: crate::by_shape::Outlines,
+    /// What the groups by shape took of their work in the command that runs.
+    pub(crate) shape_spent: crate::auto_group::shapes::Spent,
+    /// What stops the command that runs in this scratch session.
+    pub(crate) pace: Option<Arc<crate::handwriting::Pace>>,
     /// Tests only: runs in the compute step of every command that runs off
     /// the session lock (`crate::unlocked`), without the lock, with the
     /// command id.
@@ -1113,6 +1194,23 @@ struct PrefsWatch {
     warned: Option<PrefsStamp>,
 }
 
+/// Puts into `p`, as the file has it, what could not be stored in it: that
+/// agents may start no jobs (`agents_off`), and the hand used last.
+fn keep_unstored(
+    p: &mut Preferences,
+    agents_off: bool,
+    hand: &Option<Option<crate::handwriting::hands::HandId>>,
+) {
+    p.allow_agent_cuts &= !agents_off;
+    if let Some(last) = hand {
+        let list = &mut p.handwriting;
+        // Another window may have removed it.
+        if last.as_ref().is_none_or(|id| list.find(id).is_some()) {
+            list.last.clone_from(last);
+        }
+    }
+}
+
 impl Session {
     /// Starts with one empty document that uses the preference defaults and
     /// the default mat ([`Session::default_media`]).
@@ -1142,10 +1240,15 @@ impl Session {
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
+        let arranged_materials = (materials.revision, prefs.default_material.clone());
+        // Before the machines are read: it ticks the jobs it finds.
+        let begun_warning = crate::begun::take_in(&config_dir);
         let (machines, unread) = Machines::load_reporting(&config_dir);
         let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
         machines_watch.started_with(&config_dir, unread.as_ref());
+        let cut_list = CutList::load(&config_dir);
         let mut s = Self {
+            cut_list,
             docs: Vec::new(),
             active: 0,
             profiles,
@@ -1172,10 +1275,16 @@ impl Session {
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
+            prefs_not_stored: false,
+            agents_off: false,
+            hand_not_stored: None,
+            hands_gone: Vec::new(),
+            begun_warning,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
             arranged_profiles,
+            arranged_materials,
             machine_picks: Default::default(),
             machine_keeps: Default::default(),
             goes: Default::default(),
@@ -1191,6 +1300,11 @@ impl Session {
             unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: JournalReader::default(),
+            earlier_known: Vec::new(),
+            earlier_call: None,
+            outlines: Default::default(),
+            shape_spent: Default::default(),
+            pace: None,
             unlocked_hook: None,
         };
         s.docs.push(s.new_doc_state());
@@ -1203,12 +1317,33 @@ impl Session {
     /// (`crate::unlocked`). It never reads the preferences file, never
     /// sends and never saves.
     pub(crate) fn scratch_of(&self, index: usize) -> Session {
+        self.scratch_with(self.docs[index].twin())
+    }
+
+    /// [`Session::scratch_of`] with `sheet` as its one, unsaved document,
+    /// for a joined job on `machine` (`crate::cut_list::send`): what is open
+    /// here stays as it is.
+    pub(crate) fn for_sheet(
+        &self,
+        sheet: Document,
+        machine: &crate::machines::MachineId,
+    ) -> Session {
+        let doc = DocState::new(sheet);
+        let picks = std::collections::HashMap::from([(doc.id(), machine.clone())]);
         Session {
-            docs: vec![self.docs[index].twin()],
+            machine_picks: picks,
+            ..self.scratch_with(doc)
+        }
+    }
+
+    pub(crate) fn scratch_with(&self, doc: DocState) -> Session {
+        Session {
+            docs: vec![doc],
             active: 0,
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
+            cut_list: self.cut_list.clone(),
             machine_picks: self.machine_picks.clone(),
             machine_keeps: self.machine_keeps.clone(),
             goes: Default::default(),
@@ -1225,10 +1360,16 @@ impl Session {
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
+            prefs_not_stored: false,
+            agents_off: false,
+            hand_not_stored: None,
+            hands_gone: self.hands_gone.clone(),
+            begun_warning: None,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
             arranged_profiles: self.profiles.revision(),
+            arranged_materials: self.arranged_materials.clone(),
             simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
             materials: self.materials.clone(),
@@ -1241,6 +1382,11 @@ impl Session {
             unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
+            earlier_known: self.earlier_known.clone(),
+            earlier_call: self.earlier_call.clone(),
+            outlines: self.outlines.clone(),
+            shape_spent: Default::default(),
+            pace: None,
             unlocked_hook: None,
         }
     }
@@ -1398,16 +1544,16 @@ impl Session {
     /// moment later: a second change may have the time and size of the
     /// first).
     pub fn follow_tools(&mut self) {
-        self.look_at_machines(crate::machines_watch::Look::Frame);
+        self.look_at_machines(crate::file_watch::Look::Frame);
     }
 
     /// [`Session::follow_tools`] before a command, which never works with
     /// old tools: a file that just changed is read every time.
-    pub(crate) fn follow_machines(&mut self) {
-        self.look_at_machines(crate::machines_watch::Look::Command);
+    pub fn follow_machines(&mut self) {
+        self.look_at_machines(crate::file_watch::Look::Command);
     }
 
-    fn look_at_machines(&mut self, look: crate::machines_watch::Look) {
+    fn look_at_machines(&mut self, look: crate::file_watch::Look) {
         let now = self.jobs.tools_put_in();
         let Some(watch) = &mut self.machines_watch else {
             return;
@@ -1448,9 +1594,17 @@ impl Session {
         if let Some(watch) = &mut self.machines_watch {
             watch.session_has(&self.config_dir, &new);
         }
+        let earlier = |all: &Machines, m: &crate::machines::Machine| {
+            let known = all.get(&m.id).map(|m| m.remembered.earlier.clone());
+            known.unwrap_or_default()
+        };
+        let ticked = (new.list.iter()).any(|m| earlier(&self.machines, m) != m.remembered.earlier);
         self.machines = new;
         if differs {
             self.materials.revision += 1;
+        }
+        if ticked {
+            self.jobs.ticks_changed();
         }
     }
 
@@ -1679,9 +1833,22 @@ impl Session {
     }
 
     /// The warning about a broken or unreadable preferences file that was
-    /// not shown yet, if any. The window shows it as a toast.
+    /// not shown yet, if any. The window shows it as a toast. What the start
+    /// found about a cut comes first.
     pub fn take_prefs_warning(&mut self) -> Option<String> {
-        self.prefs_warning.take()
+        self.begun_warning
+            .take()
+            .or_else(|| self.prefs_warning.take())
+    }
+
+    /// [`refresh_prefs`](Self::refresh_prefs) without waiting for the next
+    /// look: before and while something is written by hand, another window
+    /// may have removed the hand.
+    pub fn refresh_prefs_now(&mut self) -> bool {
+        if let Some(w) = &mut self.prefs_watch {
+            w.last_check = None;
+        }
+        self.refresh_prefs(Instant::now())
     }
 
     /// Reloads the preferences when the file changed since the last look,
@@ -1721,7 +1888,13 @@ impl Session {
             Ok(prefs) => {
                 w.stamp = stamp;
                 w.warned = None;
-                self.prefs = prefs;
+                let old = std::mem::replace(&mut self.prefs, prefs);
+                self.note_distance(&old);
+                // Switched off there too: nothing is left to store.
+                self.agents_off &= self.prefs.allow_agent_cuts;
+                keep_unstored(&mut self.prefs, self.agents_off, &self.hand_not_stored);
+                self.prefs_not_stored = false;
+                self.note_gone_hands(&old);
                 self.follow_hand();
                 true
             }
@@ -1740,18 +1913,40 @@ impl Session {
         }
     }
 
-    /// Gives the session its hand. When the person chose their own model,
-    /// that one writes.
+    /// Gives the session who writes by hand, with the hands of the
+    /// preferences.
     pub fn set_handwriter(&mut self, handwriter: crate::handwriting::Handwriter) {
         self.handwriter = Arc::new(handwriter);
         self.follow_hand();
     }
 
-    /// The next line is written with the model the preferences name. A lost
-    /// one that was picked again counts from here on.
+    /// Lines are written with the hands of the preferences from here on. A
+    /// lost model that was picked again counts, too.
     pub fn follow_hand(&self) {
-        let own = self.prefs.handwriting.chosen();
-        self.handwriter.use_own(&self.config_dir, own);
+        let list = &self.prefs.handwriting;
+        match self.prefs_not_stored {
+            true => (self.handwriter).follow_not_stored(&self.config_dir, list),
+            false => self.handwriter.follow(&self.config_dir, list),
+        }
+    }
+
+    /// After a change of the preferences, which were `old` before.
+    fn note_gone_hands(&mut self, old: &Preferences) {
+        let copied = self.clipboard.as_ref().map(|c| c.from_doc_id);
+        let docs = self.docs.iter().map(DocState::id).chain(copied);
+        let (old, now) = (&old.handwriting, &self.prefs.handwriting);
+        crate::handwriting::hands::note_gone(&mut self.hands_gone, old, now, docs);
+    }
+
+    /// The names the hands in the document `doc` have now. Whatever writes
+    /// or tells what is in a document puts them in first.
+    pub(crate) fn names(&self, doc: u64) -> crate::handwriting::hands::Names {
+        crate::handwriting::hands::Names::new(
+            self.handwriter.built_in_name(),
+            &self.prefs.handwriting,
+            &self.hands_gone,
+            doc,
+        )
     }
 
     /// Changes the preferences and stores them: re-reads the file, applies
@@ -1760,8 +1955,60 @@ impl Session {
     /// stored meanwhile is kept. The session keeps the new preferences even
     /// when writing failed. For the GUI; no registry command calls this.
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
-        let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
-        self.prefs = fresh;
+        let (fresh, written) = self.write_prefs(change);
+        self.follow_prefs(fresh, written)
+    }
+
+    /// Stores the preferences with `change`, and with what could not be
+    /// stored before: that agents lost their permission, and the hand used
+    /// last.
+    fn write_prefs(
+        &self,
+        change: impl FnOnce(&mut Preferences),
+    ) -> (Preferences, std::io::Result<Option<String>>) {
+        Preferences::update(&self.config_dir, &self.prefs, |p| {
+            keep_unstored(p, self.agents_off, &self.hand_not_stored);
+            change(p);
+        })
+    }
+
+    /// Whether agents may start no jobs here although the file with the
+    /// preferences says they may: that could not be stored.
+    pub fn agents_off_not_stored(&self) -> bool {
+        self.agents_off
+    }
+
+    /// [`Session::update_prefs`] for a window that keeps the change and can
+    /// try again: when writing fails, the session keeps what it had. Only a
+    /// permission the person took from the agents is gone at once.
+    pub fn store_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
+        let (fresh, written) = self.write_prefs(change);
+        if written.is_err() {
+            self.agents_off |= self.prefs.allow_agent_cuts && !fresh.allow_agent_cuts;
+            self.prefs.allow_agent_cuts &= fresh.allow_agent_cuts;
+        }
+        let warning = written?;
+        self.follow_prefs(fresh, Ok(warning))
+    }
+
+    /// Earlier cuts may keep another distance than with `old`.
+    fn note_distance(&self, old: &Preferences) {
+        if old.object_distance() != self.prefs.object_distance() {
+            self.jobs.ticks_changed();
+        }
+    }
+
+    fn follow_prefs(
+        &mut self,
+        fresh: Preferences,
+        written: std::io::Result<Option<String>>,
+    ) -> std::io::Result<()> {
+        let old = std::mem::replace(&mut self.prefs, fresh);
+        self.note_distance(&old);
+        self.note_gone_hands(&old);
+        self.prefs_not_stored = written.is_err();
+        self.agents_off &= written.is_err();
+        self.hand_not_stored.take_if(|_| written.is_ok());
         self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.
@@ -1794,13 +2041,17 @@ impl Session {
             .cut_log_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The presets say which model a result without one is of.
+        let read_at = (key, self.profiles.revision());
         if let Some((k, log)) = cache.as_ref()
-            && *k == key
+            && *k == read_at
         {
             return (key, log.clone());
         }
-        let log = Arc::new(crate::cutlog::read(&self.config_dir));
-        *cache = Some((key, log.clone()));
+        let mut log = crate::cutlog::read(&self.config_dir);
+        log.name_models(|e| self.model_of_result(e));
+        let log = Arc::new(log);
+        *cache = Some((read_at, log.clone()));
         (key, log)
     }
 
@@ -1815,8 +2066,8 @@ impl Session {
     /// Removes the cut log entries `ids` from the journal: one line each,
     /// in one write. Their results leave what the log gives with them, and
     /// a restore ([`Session::restore_cut_entries`]) brings both back. What
-    /// was kept to run the jobs again is deleted once the lines are
-    /// written, and no restore brings that back. Only the person does
+    /// was kept to run the jobs again and their outlines are deleted once
+    /// the lines are written, and no restore brings that back. Only the person does
     /// this, in the window: no registry command reaches it.
     pub fn remove_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
         if ids.is_empty() {
@@ -1825,6 +2076,7 @@ impl Session {
         let written = crate::cutlog::append_entries_removed(&self.config_dir, ids);
         if written.is_ok() {
             crate::jobs::stored::remove(&self.config_dir, ids);
+            crate::outlines::remove(&self.config_dir, ids);
         }
         // Also after a failed write: a part of it may be on disk.
         self.note_result_lines();
@@ -2150,51 +2402,135 @@ impl Session {
     /// Arranges the Auto-arrange groups of every open document again after
     /// a preset edit in Settings, which is no command: the knife of a
     /// plotter may have changed, so every group's member boxes may have.
-    /// Does nothing while the presets are as the last call saw them. A
+    /// The same for an edit of a material: what is cut from the back may be
+    /// mirrored now, and the groups by shape look at that.
+    /// Does nothing while both are as the last call saw them. A
     /// document that changes gets one undo step and is marked as changed.
     /// Returns true when anything changed. Only the window calls it, once
     /// per frame; undo, redo, open and new never do, so they never record
     /// a step or clear redo.
     pub fn refresh_arrangements(&mut self) -> bool {
         let revision = self.profiles.revision();
-        if revision == self.arranged_profiles {
+        let knife_changed = revision != self.arranged_profiles;
+        let (seen, default) = &self.arranged_materials;
+        let materials_changed =
+            *seen != self.materials.revision || *default != self.prefs.default_material;
+        if !(knife_changed || materials_changed) {
             return false;
         }
+        self.settle_moves();
         self.arranged_profiles = revision;
+        self.arranged_materials = (self.materials.revision, self.prefs.default_material.clone());
         let mut changed = false;
         for index in 0..self.docs.len() {
-            let document = &self.docs[index].document;
-            if !document.groups.iter().any(|g| g.auto_arrange.is_some()) {
+            let asks = |a: &AutoArrange| knife_changed || a.by_shape();
+            let mut groups = self.docs[index].document.groups.iter();
+            if !groups.any(|g| g.auto_arrange.as_ref().is_some_and(asks)) {
                 continue;
             }
-            let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
+            let before = self.arrange_again(index, |document, before, knife, earlier, with| {
+                with.job_changed = true;
+                crate::auto_group::pass::run(document, before, knife, knife_changed, earlier, with);
+            });
+            let Some(before) = before else {
+                continue;
+            };
             let state = &mut self.docs[index];
-            let before = state.document.clone();
-            let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
-            let seed = state.cached_cut_geometry();
-            let document = &mut state.document;
-            // A panic leaves the document as it was.
-            let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::auto_group::pass::run(document, &before, knife, true);
-                crate::projection::follow_chain(document, Some(&before), None);
-                crate::bridge::follow::follow(document, &before, knife, seed);
-            }));
-            if passes.is_err() {
-                state.restore_document(before);
-                state.prune_selection();
-                continue;
-            }
-            if same_document(&before, &state.document) {
-                continue;
-            }
             state.undo.record(before);
             state.touch();
             state.dirty = true;
-            crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
-            state.prune_selection();
             changed = true;
         }
         changed
+    }
+
+    /// Whether a group by shape in an open document waits for the end of a run
+    /// of moves ([`Session::settle_moves`]).
+    pub fn is_moving(&self) -> bool {
+        self.docs.iter().any(DocState::waits)
+    }
+
+    /// Arranges the groups by shape that waited while something was moved beside
+    /// them step by step ([`run_of_moves`]): it is packed once, at the end, and
+    /// belongs to the undo step of the moves. The window calls it when the keys
+    /// are quiet, and every other command before it runs, so nobody ever reads
+    /// a design with groups that still wait. Returns true when anything changed.
+    pub fn settle_moves(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.docs.len() {
+            let Some(waiting) = self.docs[index].waiting.take() else {
+                continue;
+            };
+            let before = self.arrange_again(index, |document, _, knife, earlier, with| {
+                let groups = waiting.groups;
+                crate::auto_group::pass::arrange_these(document, groups, knife, earlier, with);
+            });
+            if before.is_some() {
+                let state = &mut self.docs[index];
+                state.touch();
+                state.end_burst();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Runs `pass` over the Auto-arrange groups of the document at `index`
+    /// outside of a command, and then what follows the objects it moved. Gives
+    /// the document as it was, `None` when nothing changed. A panic leaves it as
+    /// it was.
+    fn arrange_again(
+        &mut self,
+        index: usize,
+        pass: impl FnOnce(&mut Document, &Document, Knife, &Around, &mut Shaping),
+    ) -> Option<Document> {
+        self.shape_spent = Default::default();
+        let document = &self.docs[index].document;
+        let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
+        let earlier = Around::of(self, &self.docs[index]);
+        let mut shaping = Shaping::of(self, document);
+        let state = &mut self.docs[index];
+        let before = state.document.clone();
+        let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
+        let seed = state.cached_cut_geometry();
+        let document = &mut state.document;
+        let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pass(document, &before, knife, &earlier, &mut shaping);
+            crate::projection::follow_chain(document, Some(&before), None);
+            crate::bridge::follow::follow(document, &before, knife, seed);
+        }));
+        if passes.is_err() {
+            state.restore_document(before);
+            state.prune_selection();
+            return None;
+        }
+        if same_document(&before, &state.document) {
+            return None;
+        }
+        crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
+        state.prune_selection();
+        Some(before)
+    }
+
+    /// What arranging groups by shape took in this session, for tests.
+    #[doc(hidden)]
+    pub fn shape_work(&self) -> crate::by_shape::Took {
+        self.outlines.took()
+    }
+
+    /// What was measured to check a design against the earlier cuts, for tests.
+    /// Only with the `build-counters` feature, like [`Self::forget_outlines`].
+    #[cfg(feature = "build-counters")]
+    #[doc(hidden)]
+    pub fn earlier_work(&self) -> crate::by_shape::Looked {
+        self.outlines.looked()
+    }
+
+    /// Forgets every outline and what was found with it, for tests.
+    #[cfg(feature = "build-counters")]
+    #[doc(hidden)]
+    pub fn forget_outlines(&mut self) {
+        self.outlines = Default::default();
     }
 
     /// Called by a mutating command whose run changed nothing the user would
@@ -2230,13 +2566,20 @@ impl Session {
             return Err(CommandError::InvalidParams(why));
         }
         self.follow_machines();
+        // Only the next step of the same run of moves leaves a group waiting.
+        let run = run_of_moves(command.id(), &params, origin);
+        let goes_on = |w: &Waiting| run.as_ref() == Some(&w.run);
+        if !self.doc().waiting.as_ref().is_some_and(goes_on) {
+            self.settle_moves();
+        }
         if command.mutates_document() || command.changes_session() {
             self.note_in_use();
         }
         if !command.mutates_document() {
+            let open: Vec<u64> = self.docs.iter().map(DocState::id).collect();
             let snapshot = command.changes_session().then(|| self.snapshot());
             let result = run_caught(command, self, params, origin);
-            return match (result, snapshot) {
+            let done = match (result, snapshot) {
                 // Linked copies in every open document still agree.
                 (Ok(Ok(_)), Some(snapshot)) if !self.links_agree() => {
                     self.roll_back(snapshot);
@@ -2251,6 +2594,13 @@ impl Session {
                     Err(internal_error(command.id()))
                 }
             };
+            // Only now, for the snapshot held on to the shapes of a project
+            // that was closed.
+            if open.iter().any(|id| self.doc_index(*id).is_err()) {
+                let left = self.docs.iter().map(|d| &d.document);
+                self.outlines.forget_closed(left);
+            }
+            return done;
         }
         // A command that fails or is rolled back leaves the clipboard as
         // it was (and the settings of the next text): `object.cut` fills it before the checks after it.
@@ -2260,7 +2610,7 @@ impl Session {
         // same for handwriting.
         let last_text = self.last_text.clone();
         let last_handwriting = self.last_handwriting;
-        let result = self.run_mutating(command, params, origin);
+        let result = self.run_mutating(command, params, origin, run);
         if result.is_err() {
             self.clipboard = clipboard;
             self.last_text = last_text;
@@ -2271,12 +2621,14 @@ impl Session {
 
     /// [`Session::run_command`] of a command that changes the active
     /// document: it is put back when the command fails, panics or breaks
-    /// a check after it.
+    /// a check after it. While a `run` of moves goes on, the groups by shape
+    /// wait ([`Session::settle_moves`]).
     fn run_mutating(
         &mut self,
         command: &dyn registry::Command,
         params: serde_json::Value,
         origin: Origin,
+        run: Option<String>,
     ) -> Result<serde_json::Value, CommandError> {
         let index = self.active;
         let doc_id = self.docs[index].id();
@@ -2290,8 +2642,12 @@ impl Session {
             .filter(|d| d.id() != doc_id)
             .map(|d| (d.id(), d.document.clone()))
             .collect();
+        let sheets = crate::auto_group::shapes::CutSheets::of(self, &self.docs[index]);
         self.no_user_change = false;
         self.coalesce = None;
+        self.shape_spent = Default::default();
+        let mut waiting: Vec<ObjectId> = Vec::new();
+        let mut plan_later = false;
         // The Auto-copy groups selected whole: their new copies join the
         // selection after the passes.
         let whole = crate::auto_group::copies::whole_selected(&before, &self.docs[index].selection);
@@ -2373,6 +2729,16 @@ impl Session {
             // A text projection with its own Draw as is set again in its
             // font when its original's words change.
             let fonts = self.fonts();
+            // What earlier jobs cut, for the Auto-arrange groups.
+            let earlier = match crate::auto_group::pass::has_auto(&self.docs[index].document) {
+                true => Around::of(self, &self.docs[index]),
+                false => Default::default(),
+            };
+            let state = &self.docs[index];
+            let was = (&before, &sheets);
+            let mut shaping = Shaping::after(self, was, state, &earlier, state.plan_later);
+            plan_later = shaping.later;
+            shaping.wait = run.is_some();
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut resets = crate::shapes::rebuild_all(document);
@@ -2418,7 +2784,18 @@ impl Session {
                     chain(document, &mut projected, &mut detached);
                 }
                 if auto {
-                    crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
+                    let knife_changed = knife != knife_before;
+                    let groups = crate::auto_group::pass::run(
+                        document,
+                        &before,
+                        knife,
+                        knife_changed,
+                        &earlier,
+                        &shaping,
+                    );
+                    if shaping.wait {
+                        waiting = groups;
+                    }
                     chain(document, &mut projected, &mut detached);
                 }
                 // Linked copies this command made get the projections of
@@ -2486,6 +2863,9 @@ impl Session {
                 }
                 return Err(CommandError::Failed(LINKS_DRIFTED.into()));
             }
+            if let Ok(reply) = &mut result {
+                crate::earlier::around::add_to_answer(self, index, command.id(), reply);
+            }
         }
         let state = &mut self.docs[index];
         match result {
@@ -2550,6 +2930,17 @@ impl Session {
                     }
                 };
                 state.touch();
+                state.plan_later = plan_later;
+                // The groups by boxes among them have arranged already, and
+                // arranging them again changes nothing.
+                if let Some(run) = run.filter(|_| !waiting.is_empty()) {
+                    let own = state.waiting.get_or_insert(Waiting {
+                        run,
+                        groups: Vec::new(),
+                    });
+                    waiting.retain(|g| !own.groups.contains(g));
+                    own.groups.append(&mut waiting);
+                }
                 let revision = state.revision;
                 state
                     .steps_added
@@ -2573,6 +2964,8 @@ impl Session {
                         start.prune_step_view();
                         state.restore_document(start);
                     }
+                    // And the groups lie as they did then.
+                    state.waiting = None;
                     state.undo.discard_last();
                     state.undo.restore_redo(redo_before);
                     state.dirty = dirty_before;
@@ -2669,6 +3062,8 @@ impl Session {
                     revision: d.revision + 1,
                     bounds_cache: HashMap::new(),
                     burst: None,
+                    waiting: None,
+                    plan_later: false,
                     cut_cache: Mutex::default(),
                     sheet_cache: Mutex::default(),
                 },
@@ -2695,6 +3090,10 @@ pub(crate) fn internal_error(id: &str) -> CommandError {
         }
         "job.send" => Some("the job may have been written or sent"),
         "job.save_file" => Some("the files may have been written"),
+        "cut_list.cut_together" => Some("the job may have been written or sent"),
+        "cut_list.add" | "cut_list.set" | "cut_list.remove" => {
+            Some("the cut list may have been changed")
+        }
         _ => None,
     };
     CommandError::Failed(match written {
@@ -2942,6 +3341,8 @@ mod tests {
                 "object.copy",
                 "object.shapes",
                 "steps.list",
+                // Reads the ticks and the outlines, never changes them.
+                "earlier.get",
                 "profiles.list",
                 "profiles.get",
                 "materials.list",
@@ -2965,6 +3366,13 @@ mod tests {
                 "jobs.pause",
                 "jobs.stop",
                 "jobs.cancel",
+                // The cut list lies in files of its own and is no open
+                // document, and its jobs live in the runner.
+                "cut_list.get",
+                "cut_list.add",
+                "cut_list.set",
+                "cut_list.remove",
+                "cut_list.cut_together",
                 // Starts the single-line scan at most: a cache, never a
                 // document.
                 "fonts.list",
@@ -3327,6 +3735,7 @@ mod tests {
             align: flatcraft_core::text::Align::Left,
             neatness: 0.5,
             baseline: [0.0, 8.0],
+            hand: None,
         });
         let mut b = a.clone();
         b.objects[0].handwriting.as_mut().unwrap().neatness = 0.6;

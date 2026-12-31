@@ -89,6 +89,7 @@ pub fn suggestion_at(
         force: force.as_ref(),
         speed: speed.as_ref(),
         key: &key,
+        model: &machine.id,
         machine_name: machine.short_name(),
     })
 }
@@ -156,15 +157,11 @@ pub fn check_tree(root: &Path, profiles: &[(String, Option<String>)]) -> Vec<Pro
             continue;
         }
         for material in &all {
-            let starts: Vec<&Start> = material
-                .start
-                .iter()
-                .filter(|s| s.machine == machine.id)
-                .collect();
+            let starts = materials.starts_on(machine, &material.start);
             let runs: Vec<Option<&Start>> = if starts.is_empty() {
                 vec![None]
             } else {
-                starts.into_iter().map(Some).collect()
+                starts.iter().map(Some).collect()
             };
             for start in runs {
                 let got = suggestion_at(&materials, machine, material, start);
@@ -174,6 +171,24 @@ pub fn check_tree(root: &Path, profiles: &[(String, Option<String>)]) -> Vec<Pro
                         format!("the fit gives no suggestion on {}", machine.id),
                     ));
                 }
+            }
+        }
+    }
+
+    // A panel value is for a plotter profile that is there and that no
+    // machine with a force scale drives.
+    if !profiles.is_empty() {
+        for (id, t) in &db.types {
+            for p in t.panel.iter().flat_map(|p| &p.profiles) {
+                let what = match profiles.iter().find(|(preset, _)| preset == p) {
+                    Some((_, None)) => continue,
+                    Some((_, Some(_))) => "takes its force from FlatCraft",
+                    None => "does not exist",
+                };
+                problems.push(Problem::error(
+                    format!("types/{id}.toml"),
+                    format!("panel: the plotter profile \"{p}\" {what}"),
+                ));
             }
         }
     }

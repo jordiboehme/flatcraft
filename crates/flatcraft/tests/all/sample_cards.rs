@@ -266,6 +266,7 @@ fn the_hover_cards_say_the_true_size() {
             }
             for text in [x.choice_hint(f), x.hint()] {
                 for part in ["Size: ", " mm", "\nSheet: ", "\nYou need: "] {
+                    let part = &flatcraft::ui::groups::kept(part);
                     assert!(text.contains(part), "{}: no {part} in {text}", f.id);
                 }
             }
@@ -688,7 +689,7 @@ fn a_new_user_sees_both_rows() {
     }
     let title = h.get_by_label(&ROWS[PEN].title.to_uppercase()).rect();
     hover(&mut h, title.center());
-    h.get_by_label(ROWS[PEN].hint);
+    h.get_by_label(&flatcraft::ui::groups::full(ROWS[PEN].hint));
     let at = button(&h, "Make something").center();
     click_at(&mut h, at);
     assert_eq!(opened(&mut h, &s), "make-something");
@@ -747,7 +748,9 @@ fn a_hover_card_covers_no_other_card_and_no_choice() {
                 }
                 let own = button(&h, x.title);
                 hover(&mut h, own.center_top() + egui::vec2(0.0, 30.0));
-                let tip = h.get_by_label(&x.hint()).rect();
+                let tip = h
+                    .get_by_label(&flatcraft::ui::groups::full(&x.hint()))
+                    .rect();
                 assert!(
                     tip.left() >= own.left() && tip.right() <= own.right(),
                     "{width}, {}: {tip:?} is wider than {own:?}",

@@ -415,10 +415,28 @@ pub fn objects_summary_filtered(snap: &Snapshot, filter: &str) -> Summary {
 }
 
 /// What the rail's card adds while the Objects list is filtered.
-pub fn filtered_card(filter: &str) -> String {
-    format!(
-        "The list is filtered by \"{filter}\": it shows only the rows whose name has it. The filter changes nothing on the mat and nothing in the selection. Open the panel and press Esc in the filter field to see every row again."
-    )
+pub fn filtered_note(filter: &str) -> String {
+    format!("The list is filtered by \"{filter}\".")
+}
+pub const FILTERED_MORE: &str = "Press Esc in the filter field to see every row again. The filter changes nothing on the mat and nothing in the selection.";
+
+/// The card of a rail: what a click opens, and what the panel says now. Its
+/// parts stand between commas here, the state of the job has a sentence of
+/// its own.
+pub fn rail_card(kind: SidePanel, summary: &Summary) -> String {
+    let mut card = format!("Opens {} with {}.", kind.called(), kind.what());
+    if !summary.parts.is_empty() {
+        let now = summary.parts.join(", ");
+        card = groups::with_note(&card, &format!("\n\nNow: {now}."));
+    }
+    if let Some(dot) = summary.dot {
+        card = groups::with_note(&card, &format!(" {}.", dot.label()));
+    }
+    if let Some(filter) = &summary.filter {
+        card = groups::with_more(&card, FILTERED_MORE);
+        card = groups::with_note(&card, &format!(" {}", filtered_note(filter)));
+    }
+    card
 }
 
 fn mode_word(m: CutMode) -> &'static str {
@@ -710,16 +728,7 @@ pub fn show_rail_at(
             groups::card(
                 &resp,
                 &format!("Open {}", kind.called()),
-                &format!(
-                    "{}. This is {}. Click anywhere on the strip to open it.{}",
-                    summary.full(),
-                    kind.what(),
-                    summary
-                        .filter
-                        .as_deref()
-                        .map(|f| format!("\n\n{}", filtered_card(f)))
-                        .unwrap_or_default()
-                ),
+                &rail_card(kind, summary),
                 None,
                 false,
             );
@@ -765,7 +774,7 @@ pub fn collapse_name(kind: SidePanel) -> String {
 /// The hover card of the button that collapses the panel `kind`.
 pub fn collapse_card(kind: SidePanel) -> String {
     format!(
-        "Folds this panel into a thin strip to give {} more room. The strip still shows a short summary. Click it to open the panel again. This is {}.",
+        "Folds this panel into a thin strip to give {} more room.\nThe strip still shows a short summary. Click it to open the panel again. This is {}.",
         super::panel::panel(kind).room,
         kind.what()
     )

@@ -12,9 +12,11 @@
 
 pub mod again;
 pub mod bar;
+pub mod cut_list;
 pub mod kept;
 pub mod panel;
 pub mod preview;
+pub mod together;
 pub mod tree;
 
 use std::collections::{HashMap, HashSet};
@@ -50,6 +52,8 @@ pub const FAILED: &str = "Failed";
 pub const STOPPED: &str = "Stopped";
 /// The state of a job cancelled on the plotter's touchscreen.
 pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
+/// FlatCraft was closed while the job was cut.
+pub const END_UNKNOWN: &str = "End unknown";
 /// The first line of the card of [`CANCELLED_AT_PLOTTER`].
 const CANCELLED_WHILE_IT_RAN: &str =
     "Someone cancelled this job on the plotter's touchscreen while it ran.";
@@ -57,7 +61,7 @@ const CANCELLED_WHILE_IT_RAN: &str =
 const CANCELLED_NO_RATING: &str = "It did not finish, so it cannot be rated.";
 /// "Rate..." and its card.
 pub const RATE: &str = "Rate...";
-pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
+pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut?\nOn a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
 /// The rating cell of a cut that cannot be rated.
 pub const NOT_RATED: &str = "Not rated";
 /// Why the button that shows a file is dimmed.
@@ -66,7 +70,7 @@ pub const MISSING: &str = "The file was moved or deleted.";
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 /// Clear and its card.
 pub const CLEAR: &str = "Clear";
-pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list: done, failed, stopped, cancelled on the plotter and saved as file. Jobs that run, wait for you or wait in line stay. Nothing is deleted on disk: the journal stays as it is, and so does the data to run these jobs again. Undo clear brings the rows back.";
+pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list. Nothing is deleted on disk.\nEnded means done, failed, stopped, cancelled on the plotter or saved as file. Jobs that run or wait stay. The journal and the data to run these jobs again stay too. Undo clear brings the rows back.";
 /// What Clear turns into, and its card.
 pub const UNDO_CLEAR: &str = "Undo clear";
 pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
@@ -77,7 +81,7 @@ pub const NOTHING_TO_UNDO: &str =
     "Nothing to bring back yet. After a Clear, this puts the cleared rows back.";
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
-pub const OPEN_JOURNAL_CARD: &str = "Goes to the Journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
+pub const OPEN_JOURNAL_CARD: &str = "Goes to the Journal: every job you ever sent, with its settings and where its project file is.\nUse it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
 /// Why Cancel is dimmed on a job that ran already.
 pub const NOT_QUEUED: &str =
     "Cancel takes a job out of the line before it runs. This one runs already: use Stop.";
@@ -376,6 +380,11 @@ pub(crate) enum Ask {
         step: Option<usize>,
     },
     Mark(MarkAsk),
+    /// "Put on the cut list" of a cut log entry, of the job `name`.
+    PutOnList {
+        entry: String,
+        name: String,
+    },
     /// The Jobs bar's Clear, Undo clear and "Open the journal".
     Clear,
     UndoClear,
@@ -418,6 +427,10 @@ pub struct JobsState {
     pub(crate) cache: Cache,
     /// What the disk says about the jobs of Recent.
     pub kept: kept::Kept,
+    /// The cut list above Now, and the ticks of Recent.
+    pub cut: cut_list::CutListUi,
+    /// The ticked designs as one job.
+    pub together: together::Together,
     /// The entry that is read to run again, and the one step of it that
     /// was asked for.
     pub running_again: Option<(String, Option<usize>)>,
@@ -617,6 +630,8 @@ fn shape(jobs: &[JobView]) -> u64 {
         }
         j.cut_log_entry.hash(&mut h);
         j.not_stored.hash(&mut h);
+        j.design_not_kept.hash(&mut h);
+        j.not_ticked.hash(&mut h);
         j.files.hash(&mut h);
         j.thumbnail.len().hash(&mut h);
         j.name.hash(&mut h);
@@ -718,6 +733,7 @@ impl FlatCraftApp {
             _ => None,
         };
         self.ui.jobs.picked = Some(Pick::new(RowKey::Job(job), step));
+        self.ui.jobs.together.look_at_sheet(false);
         self.ui.start_check.show(job);
     }
 
@@ -779,6 +795,7 @@ impl FlatCraftApp {
     /// this frame ([`super::frame::show`] drew them), with the session
     /// lock released.
     pub(crate) fn jobs_panel(&mut self, ctx: &egui::Context) {
+        self.together_asks(ctx);
         let asked = std::mem::take(&mut self.ui.jobs.asked);
         if asked.is_empty() {
             return;
@@ -793,6 +810,10 @@ impl FlatCraftApp {
                 Ask::SaveFile { entry, step } => self.save_old_job(ctx, entry, step),
                 Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
                 Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),
+                Ask::PutOnList { entry, name } => {
+                    self.put_job_on_cut_list(&entry, name);
+                    ctx.request_repaint();
+                }
                 Ask::Clear => {
                     self.ui.jobs.clear();
                     self.pump_jobs();
@@ -934,6 +955,15 @@ mod tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         tiny_skia::Pixmap::new(w, h).unwrap().encode_png().unwrap()
+    }
+
+    /// The rows are built again when it is known that a job is not ticked.
+    #[test]
+    fn a_job_that_is_not_ticked_changes_the_rows() {
+        let mut jobs = vec![tree::tests::one(1, flatcraft_engine::jobs::JobState::Done)];
+        let before = shape(&jobs);
+        jobs[0].not_ticked = Some("It could not be ticked.".into());
+        assert_ne!(shape(&jobs), before);
     }
 
     #[test]

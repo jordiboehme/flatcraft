@@ -487,6 +487,9 @@ pub fn round_runs(
     let mut offset = d * h;
     let mut planned_offset = offset;
     for t in paths.iter_mut() {
+        if crate::stop::asked() {
+            return report;
+        }
         let Some(runs) = t.axis.as_mut() else {
             continue;
         };

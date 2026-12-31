@@ -25,4 +25,3 @@ multiple-versions = "warn"
 # unmaintained crates (proc-macro-error, zbus_names, zvariant and others) come
 # from eframe and rfd and are not ours to replace. Vulnerabilities still fail.
 unmaintained = "workspace"
-ignore = []

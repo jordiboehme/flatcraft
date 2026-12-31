@@ -190,14 +190,14 @@ fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
         .events
         .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
     h.run_plan();
-    let before = h.query_all_by_label_contains(text).count();
+    let before = common::cards_saying(h, text);
     h.query_all_by_label(label)
         .next()
         .unwrap_or_else(|| panic!("no {label}"))
         .hover();
     h.run_plan();
     h.run_plan();
-    h.query_all_by_label_contains(text).count() > before
+    common::cards_saying(h, text) > before
 }
 
 /// The labels that start with `start` (a "Connected, ..." line is not a
@@ -453,7 +453,7 @@ fn an_untested_model_says_so_in_add_card_and_check() {
     assert!(card_says(
         &mut h,
         "Silhouette Cameo 4",
-        usb_ui::UNTESTED_CARD
+        &usb_ui::add_card_with("Silhouette Cameo 4", Some(usb_ui::Untested::Answers), "")
     ));
     h.get_by_role_and_label(Role::Button, "Silhouette Cameo 4")
         .click();
@@ -668,7 +668,9 @@ fn the_reset_button_says_it_like_the_help_desk() {
     );
     // It still says plainly what the button does and why a re-plug is
     // not enough.
-    assert!(usb_ui::RESET_HINT.contains("Click this"));
+    assert!(
+        usb_ui::RESET_HINT.contains("Tells FlatCraft that you switched the plotter off and on")
+    );
     assert!(usb_ui::RESET_HINT.contains("cable"));
     assert!(!usb_ui::RESET_HINT.contains("on its own"));
     assert!(
@@ -1918,7 +1920,7 @@ fn worked_in_the_note_records_the_rating_and_says_thanks() {
     ));
     assert_eq!(
         outcome::CHANGE_TAP_CARD,
-        "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone."
+        "Opens How did it go? with your answer in it, so you can change it or add a note.\nClicked the wrong one? No worries, it happens to everyone."
     );
 }
 
@@ -2366,6 +2368,106 @@ fn quit_during_a_watch_says_the_plotter_keeps_cutting() {
     assert!(!end.is_active(), "{end:?}");
 }
 
+/// FlatCraft closes in the middle of a cut, with a plotter that stops and with
+/// one that never answers: the next start has the cut as an earlier one.
+#[test]
+fn quit_anyway_leaves_an_earlier_cut() {
+    use flatcraft_engine::cutlog::JobEnd;
+    use flatcraft_engine::jobs::JobPhase;
+    use flatcraft_engine::{cutlog, earlier};
+    for answers in [true, false] {
+        let (dir, bus, s, mut h, clock, machine) = scripted_usb(&["0", "1", "0"]);
+        // Long enough that a stop comes before all of it went out.
+        let squares: String = (0..36)
+            .map(|i| {
+                let (x, y) = (12 * (i % 6), 12 * (i / 6));
+                format!(r#"<rect x="{x}" y="{y}" width="8" height="8"/>"#)
+            })
+            .collect();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="80mm" viewBox="0 0 80 80">{squares}</svg>"#
+        );
+        run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "many" }),
+        );
+        {
+            let mut s = s.lock().unwrap();
+            let key = earlier::key(&s).unwrap();
+            earlier::set(&mut s, &key, true).unwrap();
+        }
+        let (inside, go) = hold_writes(&bus);
+        let id = started(&s, &machine);
+        until_phase(&s, id, &inside, &go, JobPhase::Sending);
+        // The first of the job, not the question before it.
+        while !dir.path().join(flatcraft_engine::begun::DIR).exists() {
+            go.send(()).unwrap();
+            inside.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        h.run_plan();
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Quit]);
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Don't Save").click();
+        h.run_plan();
+        *clock.lock().unwrap() += Duration::from_secs(1);
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Quit anyway").click();
+        h.run_plan();
+        assert!(!app(&h).ui.closing, "it waits for the plotter");
+        let mut go = Some(go);
+        if answers {
+            go.take();
+            runner(&s).wait_finished(id).unwrap();
+        } else {
+            app_mut(&mut h).ui.quit_after_stop = Some(Instant::now());
+        }
+        step_until(&mut h, "FlatCraft closes", |h| app(h).ui.closing);
+        // What is on the disk now, without the locks of this process.
+        let left = tempfile::tempdir().unwrap();
+        let mut folders = vec![(dir.path().to_path_buf(), left.path().to_path_buf())];
+        while let Some((from, to)) = folders.pop() {
+            std::fs::create_dir_all(&to).unwrap();
+            for file in std::fs::read_dir(from).unwrap().flatten() {
+                let to = to.join(file.file_name());
+                match file.file_type().unwrap().is_dir() {
+                    true if file.file_name() == "locks" => {}
+                    true => folders.push((file.path(), to)),
+                    false => {
+                        std::fs::copy(file.path(), to).unwrap();
+                    }
+                }
+            }
+        }
+        let next = Session::with_finder(
+            flatcraft_device::ProfileStore::load(&left.path().join("profiles")).unwrap(),
+            flatcraft_engine::prefs::Preferences::default(),
+            true,
+            left.path().to_path_buf(),
+            Arc::clone(&bus) as Arc<dyn Finder>,
+        );
+        let log = cutlog::read(left.path());
+        assert_eq!(log.entries.len(), 1);
+        let e = &log.entries[0];
+        match answers {
+            true => assert_eq!(e.end, Some(JobEnd::Stopped)),
+            false => assert!(e.end.as_ref().unwrap().is_unknown()),
+        }
+        let sheets = &next
+            .machines
+            .get(&machine)
+            .unwrap()
+            .remembered
+            .earlier
+            .sheets;
+        let ticked: Vec<&String> = sheets.iter().flat_map(|t| &t.jobs).collect();
+        assert_eq!(ticked, [&e.id], "answers: {answers}");
+        drop(go);
+        runner(&s).wait_finished(id).unwrap();
+    }
+}
+
 #[test]
 fn a_hidden_window_keeps_polling_the_plotters() {
     // #64: while the window is covered or minimized, eframe runs only
@@ -2718,7 +2820,7 @@ fn only_the_system_preset_says_how_to_make_a_copy() {
     assert!(
         h.query_all_by_label_contains(&format!(
             "{} {}",
-            manage::PRESET_HINT,
+            flatcraft::ui::groups::full(manage::PRESET_HINT),
             manage::PRESET_ONLY_SYSTEM
         ))
         .next()
@@ -3023,20 +3125,26 @@ fn a_shared_usb_id_offers_every_model_and_picks_none() {
     assert_eq!(stored(dir.path()), before, "the listing adds nothing");
     // A model's card is the add card, with the HPGL untested card where
     // nobody has cut with it yet.
-    let untested = usb_ui::UNTESTED_HPGL_CARD;
+    let untested = usb_ui::Untested::SendOnly;
     let skycut = "Skycut / Monoprice MakerCraft";
     h.get_by_role_and_label(Role::Button, skycut).hover();
     h.run_plan();
     h.run_plan();
-    let card = format!("{} {untested}", usb_ui::add_card(skycut));
+    let card = usb_ui::add_card_with(skycut, Some(untested), usb_ui::SKYCUT_WIDER);
+    assert!(card.contains("Nobody has cut with this model") && card.contains("100 mm"));
+    let card = flatcraft::ui::groups::full(&card);
     assert!(h.query_all_by_label_contains(&card).next().is_some());
     h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
         .hover();
     h.run_plan();
     h.run_plan();
-    let card = usb_ui::add_card("Jinka XL Pro 1351");
+    let card = flatcraft::ui::groups::full(&usb_ui::add_card("Jinka XL Pro 1351"));
     assert!(h.query_all_by_label_contains(&card).next().is_some());
-    assert!(h.query_all_by_label_contains(untested).next().is_none());
+    assert!(
+        h.query_all_by_label_contains("Nobody has cut")
+            .next()
+            .is_none()
+    );
     h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
         .click();
     h.run_plan();
@@ -3080,18 +3188,23 @@ fn the_skycut_card_says_it_cuts_wider() {
         h.run_plan();
     };
     hover(&mut h, "Skycut / Monoprice MakerCraft");
-    let card = format!(
-        "{} {} {}",
-        usb_ui::add_card("Skycut / Monoprice MakerCraft"),
-        usb_ui::UNTESTED_HPGL_CARD,
-        usb_ui::SKYCUT_WIDER
+    let card = usb_ui::add_card_with(
+        "Skycut / Monoprice MakerCraft",
+        Some(usb_ui::Untested::SendOnly),
+        usb_ui::SKYCUT_WIDER,
     );
+    assert!(card.contains(usb_ui::SKYCUT_WIDER), "{card}");
+    let card = flatcraft::ui::groups::full(&card);
     assert!(h.query_all_by_label_contains(&card).next().is_some());
     hover(&mut h, "Vevor EH-720TS");
     assert!(
-        h.query_all_by_label_contains(&usb_ui::add_card("Vevor EH-720TS"))
-            .next()
-            .is_some()
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(&usb_ui::add_card_with(
+            "Vevor EH-720TS",
+            Some(usb_ui::Untested::SendOnly),
+            ""
+        )))
+        .next()
+        .is_some()
     );
     assert!(
         h.query_all_by_label_contains(usb_ui::SKYCUT_WIDER)
@@ -3186,7 +3299,7 @@ fn a_ch554_cdc_cutter_offer_says_it_needs_a_later_version() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(usb_ui::PICK_MODEL_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(usb_ui::PICK_MODEL_CARD))
             .next()
             .is_some()
     );
@@ -3232,11 +3345,15 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     );
     tag(&mut h, 1);
     assert!(
-        h.query_all_by_label_contains(usb_ui::UNTESTED_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(usb_ui::UNTESTED_CARD))
             .next()
             .is_some()
     );
-    assert!(card_says(&mut h, "Silhouette Cameo", usb_ui::UNTESTED_CARD));
+    assert!(card_says(
+        &mut h,
+        "Silhouette Cameo",
+        &usb_ui::add_card_with("Silhouette Cameo", Some(usb_ui::Untested::Answers), "")
+    ));
     // The start check of a Vevor machine says it too.
     let dir = tempfile::tempdir().unwrap();
     let bus = Arc::new(FakeFinder::new(vec![(jinka(), Vec::new())]));
@@ -3256,13 +3373,21 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     ));
     runner(&s).cancel(id);
     back_to_prepare(&mut h);
-    // Its row in Machines and its card in the Machines panel too.
+    // Its row in Machines says it with the machine's kind, its card in the
+    // Machines panel as here.
     open_manage(&mut h);
-    assert!(card_says(
-        &mut h,
-        usb_ui::UNTESTED,
-        usb_ui::UNTESTED_HPGL_CARD
-    ));
+    let mark = usb_ui::Untested::SendOnly;
+    let row = manage::row_card("Plotter over USB", "Vevor SK-720T", Some(mark));
+    for text in [
+        mark.nobody(),
+        mark.test(),
+        usb_ui::TURNED,
+        usb_ui::PANEL_SETS,
+    ] {
+        assert!(row.contains(text), "{row}");
+    }
+    let row = flatcraft::ui::groups::full(&row);
+    assert!(card_says(&mut h, usb_ui::UNTESTED, &row));
     app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     open_panel(&mut h);
@@ -3277,7 +3402,7 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
 fn no_plotter_card_names_the_printer_usb_mode() {
     assert!(
         usb_ui::NO_PLOTTER_DESC.ends_with(
-            " A Jinka XL Pro shows up only when its panel's USB mode is set to Printer."
+            "\nA Jinka XL Pro shows up only when its panel's USB mode is set to Printer."
         )
     );
     let dir = tempfile::tempdir().unwrap();

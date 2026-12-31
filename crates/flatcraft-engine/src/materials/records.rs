@@ -185,8 +185,10 @@ pub const ADD_NEEDS_MACHINE: &str = "FlatCraft does not know the force of this m
 /// card of the dimmed button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NarrowWhy {
-    /// FlatCraft knows no force for this material on this machine: the
-    /// machine has no force mapping, or there is no suggestion.
+    /// FlatCraft does not know the force of this machine: it cuts from its
+    /// own app, or has no force mapping.
+    NoMachine,
+    /// There is no suggestion for this material yet.
     NoData,
     /// No force ladder of this material was rated in its pool here yet.
     NoRatedLadder,
@@ -844,6 +846,10 @@ impl Session {
             lines.push(line);
         }
         self.append_results(&lines)?;
+        // The rating says that the person cut the file.
+        if e.is_saved_file() {
+            crate::outlines::keep_rated(&self.config_dir, &e.id);
+        }
         if let Some(path) = &e.path {
             self.clear_rated_overrides(path, &worked, e.machine_id.as_ref());
         }
@@ -1157,19 +1163,20 @@ pub fn narrow_ladder(
     material: &str,
     machine: &MachineId,
 ) -> Result<Ladder, NarrowWhy> {
-    let no_data = || NarrowWhy::NoData;
-    let plotter = plotter_for(s, Some(machine)).map_err(|_| no_data())?;
-    let t = super::view::ladder_target(s, material, &plotter, Some(machine)).ok_or_else(no_data)?;
-    let own = t.own.clone().ok_or_else(no_data)?;
-    let fm = s.fit_material(material).ok_or_else(no_data)?;
-    let key = s.pool_of(&fm, &t, None, None);
-    let sug = s.suggestion_in(&fm, &t, &key).ok_or_else(no_data)?;
+    let no_machine = || NarrowWhy::NoMachine;
+    let plotter = plotter_for(s, Some(machine)).map_err(|_| no_machine())?;
+    let t =
+        super::view::ladder_target(s, material, &plotter, Some(machine)).ok_or_else(no_machine)?;
+    let own = t.own.clone().ok_or_else(no_machine)?;
     let force = t
         .file
         .force
         .as_ref()
         .and_then(|a| Mapping::force(a).ok())
-        .ok_or_else(no_data)?;
+        .ok_or_else(no_machine)?;
+    let fm = s.fit_material(material).ok_or(NarrowWhy::NoData)?;
+    let key = s.pool_of(&fm, &t, None, None);
+    let sug = s.suggestion_in(&fm, &t, &key).ok_or(NarrowWhy::NoData)?;
     let data = &s.materials.data;
     let log = s.cut_log();
     let canonical = data.canonical(&fm.id);

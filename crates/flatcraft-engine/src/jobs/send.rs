@@ -14,10 +14,14 @@
 //!
 //! Runner calls never happen under the session lock in the window or the
 //! MCP server (`crate::unlocked`): a runner listener may take that lock.
+//! Two ways queue under it, so what they checked last is still true, and tell
+//! the listeners once it is free: `Ready::send_after` a planned job, and
+//! `Click::queue_preparing_after` one that is still to be planned.
 //! [`Session::execute`] runs all four steps under it, for tests and
 //! callers without listeners that lock the session.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,12 +30,12 @@ use flatcraft_device::{PlotterProfile, TransportSpec};
 use serde_json::{Value, json};
 
 use super::runner::JobRunner;
-use super::state::{FrozenJob, JobId, JobState, JobView, Payload};
+use super::state::{DesignSlot, FrozenJob, JobId, JobState, JobView, Joined, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
-use crate::session::{CommandError, Origin, Session};
+use crate::session::{CommandError, Origin, Session, UnlockedHook};
 use crate::unlocked::Planned;
 
 /// Failure of an instant job that was stopped or cancelled before it
@@ -44,7 +48,7 @@ pub const FALLBACK_MAT: &str =
     "This plotter does not have the mat of this project. Pick a mat on the Job card first.";
 
 /// Refusal of a send to a machine id nobody has.
-fn unknown_machine(id: &str) -> CommandError {
+pub(crate) fn unknown_machine(id: &str) -> CommandError {
     CommandError::NotFound(format!(
         "There is no machine with the id '{id}'. machines.list names them."
     ))
@@ -264,6 +268,8 @@ pub struct Click {
     /// The knife a one-off send was narrowed with at the click.
     knife: Option<crate::cutgeom::Knife>,
     origin: Origin,
+    /// What a joined job has from its sheet ([`Click::of_designs`]).
+    joined: Joined,
     runner: Arc<JobRunner>,
     snapshot: Session,
 }
@@ -354,6 +360,7 @@ fn click_to(
         only,
         knife,
         origin,
+        joined: Joined::default(),
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
@@ -414,6 +421,12 @@ impl Click {
         }
     }
 
+    /// The job is that of a packed sheet. Its document is not one of the person's, so
+    /// the job points to none, and is called by its name everywhere.
+    pub(crate) fn of_designs(self, joined: Joined) -> Self {
+        Self { joined, ..self }
+    }
+
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
     /// the plan the Plan panel shows, is used when it still fits).
     pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {
@@ -430,6 +443,12 @@ impl Click {
             job,
             doc_id: self.doc_id,
         })
+    }
+
+    /// Where the job will lie and what it cuts, without the plan. Off the
+    /// lock like [`Self::freeze`], but quick. Only for a whole job.
+    pub fn draft(&self) -> Result<super::draft::Draft, CommandError> {
+        super::draft::draft(&self.snapshot, self.doc_id, &self.machine)
     }
 
     /// Step 2 for a job built already (an offset series, the job the
@@ -456,6 +475,18 @@ impl Click {
     /// ([`JobRunner::submit_preparing`]). [`prepared_reply`] gives the
     /// reply once it is placed.
     pub fn queue_preparing(self) -> JobId {
+        let Ok(id) = self.queue_preparing_after(None, || Ok::<_, Infallible>(()));
+        id
+    }
+
+    /// [`Self::queue_preparing`] with the hook of a test, which runs before
+    /// the planning, and unless `check`, asked last of all, refuses: see
+    /// [`Ready::send_after`].
+    pub(crate) fn queue_preparing_after<T, E>(
+        self,
+        hook: Option<UnlockedHook>,
+        check: impl FnOnce() -> Result<T, E>,
+    ) -> Result<JobId, E> {
         let runner = Arc::clone(&self.runner);
         // Named as the frozen job will be, so its row does not change name.
         let name = self.name.clone().unwrap_or_else(|| {
@@ -474,13 +505,22 @@ impl Click {
             }
         });
         let machine = self.machine.id.clone();
-        let origin = self.origin;
-        runner.submit_preparing(
-            name,
-            machine,
-            origin,
-            Box::new(move || self.freeze(None).map(|r| r.job)),
-        )
+        let (origin, joined) = (self.origin, self.joined.clone());
+        // Read from the file before the lock that `check` takes.
+        let machine_name = runner.name_of(&machine, &machine.0);
+        let checked = check()?;
+        let id = runner.queue_preparing(name, machine, machine_name, origin, joined);
+        drop(checked);
+        runner.plan(
+            id,
+            Box::new(move || {
+                if let Some(hook) = hook {
+                    (hook.0)("job.send");
+                }
+                self.freeze(None).map(|r| r.job)
+            }),
+        );
+        Ok(id)
     }
 
     fn ready(&self, job: &mut FrozenJob) {
@@ -488,6 +528,15 @@ impl Click {
             job.name.clone_from(name);
         }
         job.origin = self.origin;
+        if !self.joined.designs.is_empty() {
+            job.designs.clone_from(&self.joined.designs);
+            job.document.clone_from(&job.name);
+            job.at_click = None;
+            // A joined job keeps no design.
+            job.design = DesignSlot::default();
+            let first = &mut job.steps[0].summary.warnings;
+            first.splice(0..0, self.joined.warnings.iter().cloned());
+        }
     }
 }
 
@@ -534,6 +583,17 @@ impl Ready {
     /// waits for the person, answers at once with `job_id` and `state`
     /// (it would wait for as long as the person takes).
     pub fn send(self) -> Result<Sent, CommandError> {
+        self.send_after(|| Ok(()))
+    }
+
+    /// [`Self::send`] unless `check`, asked last of all, refuses: then
+    /// nothing is queued. What it returns is held until the job is in the
+    /// queue, so a lock keeps true what it checked; the listeners of the
+    /// runner are told after that.
+    pub(crate) fn send_after<T>(
+        self,
+        check: impl FnOnce() -> Result<T, CommandError>,
+    ) -> Result<Sent, CommandError> {
         let Ready {
             runner,
             job,
@@ -544,7 +604,12 @@ impl Ready {
         let numbers = numbers(&job);
         let tests = job.tests_alone.clone();
         let plotter_id = job.profile.id.clone();
-        let id = runner.submit(job);
+        // Read from the file before the lock that `check` takes.
+        let machine_name = runner.name_for(&job);
+        let checked = check()?;
+        let id = runner.queue(job, machine_name);
+        drop(checked);
+        runner.changed();
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
         let view = if instant {
             runner.wait_settled(id)
@@ -715,7 +780,10 @@ impl Sent {
     /// (`Object::cut_alone`): not an undo step, but a change to save, so a
     /// reopened project keeps the test out of the full send. A job run
     /// again touches no document. Returns the reply.
-    pub fn land(self, s: &mut Session) -> Value {
+    pub fn land(mut self, s: &mut Session) -> Value {
+        if let Some(id) = self.value["job_id"].as_u64() {
+            s.tell_blade(JobId(id), &mut self.value);
+        }
         let Some(index) = self.doc_id.and_then(|id| s.doc_index(id).ok()) else {
             return self.value;
         };
@@ -741,11 +809,11 @@ impl Sent {
 }
 
 /// What a job sends, summed over its steps: `bytes_sent`, `toolpaths`,
-/// `cut_mm`, `travel_mm` and `warnings`.
+/// `cut_mm`, `travel_mm` and `warnings`, and `panel` for a cutter whose panel
+/// sets the force.
 pub(crate) fn numbers(job: &FrozenJob) -> Value {
     let mut bytes = 0;
     let (mut toolpaths, mut cut_mm, mut travel_mm) = (0, 0.0, 0.0);
-    let mut warnings = Vec::new();
     for s in &job.steps {
         bytes += match &s.payload {
             Payload::Commands(c) => c.bytes.len(),
@@ -755,15 +823,35 @@ pub(crate) fn numbers(job: &FrozenJob) -> Value {
         toolpaths += s.summary.toolpaths;
         cut_mm += s.summary.cut_mm;
         travel_mm += s.summary.travel_mm;
-        warnings.extend(s.summary.warnings.iter().cloned());
     }
-    json!({
+    let mut v = json!({
         "bytes_sent": bytes,
         "toolpaths": toolpaths,
         "cut_mm": cut_mm,
         "travel_mm": travel_mm,
-        "warnings": warnings,
-    })
+        "warnings": job.warnings_with(&job.earlier.said),
+    });
+    let panel = panel_lines(job);
+    if !panel.is_empty() {
+        v["panel"] = json!(panel);
+    }
+    v
+}
+
+/// What to set on the panel of the cutter for `job`: the one line of all its
+/// steps, or one for each step with the step's name in front when they
+/// differ.
+fn panel_lines(job: &FrozenJob) -> Vec<String> {
+    let lines = || (job.steps.iter()).filter_map(|s| Some((s, s.panel.as_deref()?)));
+    let Some((_, first)) = lines().next() else {
+        return Vec::new();
+    };
+    if lines().all(|(_, line)| line == first) {
+        return vec![first.to_string()];
+    }
+    lines()
+        .map(|(s, line)| format!("{}: {line}", s.step.name))
+        .collect()
 }
 
 /// The name of a job state: preparing, queued, waiting, running, paused,
@@ -784,9 +872,13 @@ pub fn state_name(state: &JobState) -> &'static str {
 }
 
 /// The reply of a knife job that found its place: `job_id`, `state`, and
-/// the start check while it waits.
+/// the start check while it waits. A joined job has its `warnings` too:
+/// nobody saw its sheet as an open document.
 fn placed_json(view: &JobView) -> Value {
     let mut v = json!({ "job_id": view.id, "state": state_name(&view.state) });
+    if !view.warnings.is_empty() {
+        v["warnings"] = json!(view.warnings);
+    }
     if let JobState::Waiting(check) = &view.state {
         v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
         folder_message(&mut v, check);
@@ -807,7 +899,8 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 /// `phase` (running: sending, cutting or paused_on_plotter), `step` and
 /// `progress` (paused), `reason` (failed); a job that ended has
 /// `ended_at` and, when it ran, `cut_log_entry`; one that repeats an
-/// earlier job has that one's entry in `again_of`.
+/// earlier job has that one's entry in `again_of`, and one of packed
+/// designs has these in `designs` and what to watch out for in `warnings`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -863,6 +956,12 @@ pub fn job_json(view: &JobView) -> Value {
     }
     if let Some(of) = &view.again_of {
         v["again_of"] = json!(of);
+    }
+    if !view.designs.is_empty() {
+        v["designs"] = json!(view.designs);
+    }
+    if !view.warnings.is_empty() {
+        v["warnings"] = json!(view.warnings);
     }
     if let Some(entry) = &view.cut_log_entry {
         v["cut_log_entry"] = json!(entry);

@@ -358,7 +358,7 @@ proptest! {
             .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b), may_turn: true, turned_bounds: None, frame: None })
             .collect();
         let chosen: Vec<usize> = (0..boxes.len()).filter(|k| flags[*k].1).collect();
-        let plan = placement::auto_arrange(&objects, &chosen, AREA, 5.0, false);
+        let plan = placement::auto_arrange(&objects, &chosen, AREA, 5.0, false, &Default::default());
         for (k, _) in &plan.moves {
             prop_assert!(objects[*k].visible);
             prop_assert!(chosen.is_empty() || chosen.contains(k));
@@ -535,7 +535,7 @@ fn a_chosen_object_without_a_box_does_not_fit() {
             frame: None,
         },
     ];
-    let plan = placement::auto_arrange(&objects, &[1, 2], AREA, 5.0, false);
+    let plan = placement::auto_arrange(&objects, &[1, 2], AREA, 5.0, false, &Default::default());
     assert_eq!(plan.did_not_fit, vec![1]);
     assert_eq!(plan.moves, vec![(2, Vec2::new(5.0, 5.0))]);
     // Without a box there is nothing to keep clear of.
@@ -870,7 +870,7 @@ fn a_group_holding_a_test_pattern_never_turns() {
         "a group may turn only if all members may"
     );
     let area = Rect::new(0.0, 0.0, 200.0, 1000.0);
-    let plan = placement::auto_arrange(&units, &[], area, 5.0, true);
+    let plan = placement::auto_arrange(&units, &[], area, 5.0, true, &Default::default());
     assert_eq!(plan.did_not_fit, vec![7]);
     assert!(plan.turned.is_empty());
     assert!(plan.moves.is_empty());
@@ -887,9 +887,16 @@ fn a_group_holding_a_test_pattern_never_turns() {
             )
         })
         .collect();
-    let plan = placement::auto_arrange(&placement::auto_units(&free), &[], area, 5.0, true);
+    let plan = placement::auto_arrange(
+        &placement::auto_units(&free),
+        &[],
+        area,
+        5.0,
+        true,
+        &Default::default(),
+    );
     let unit = placement::auto_units(&free)[0].bounds.unwrap();
-    assert_eq!(plan.turned, vec![(7, unit.center())]);
+    assert_eq!(plan.turned, vec![(7, unit.center(), 90.0)]);
     // The group's turned box is the members' turned boxes about the
     // group's centre: the swapped group box.
     let tb = placement::auto_units(&free)[0].turned_bounds.unwrap();

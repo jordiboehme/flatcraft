@@ -15,6 +15,7 @@ use flatcraft_core::document::{
     CutMode, CutOptions, HiddenIssue, KeepMode, ObjectId, StepId, Tool,
 };
 use flatcraft_import::ImportWarning;
+use flatcraft_import::dxf::LeftOut;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,6 +60,9 @@ pub enum Code {
     /// Dashed strokes whose pattern cannot be cut, so they are cut as
     /// whole lines.
     DashesUnusable,
+    /// Parts of a DXF drawing that are not cut: texts, dimensions, points,
+    /// what the drawing hides and more. One issue for each kind.
+    PartsLeftOut,
     /// The object has no visible paths.
     NoPaths,
     /// Tracing found no shape.
@@ -134,6 +138,8 @@ pub enum Code {
     /// A line style whose cuts are shorter than the blade cuts cleanly:
     /// they are cut at the minimum dash length.
     DashTooShort,
+    /// A line with a style that has so many dashes that it is cut whole.
+    TooManyDashes,
     /// Per-line styles of an object in Merged or Visible outline, which
     /// cut only the object's own style. Information only.
     LineStylesUnused,
@@ -142,11 +148,17 @@ pub enum Code {
     /// Handwriting that is cut itself in a step with a blade: it is made
     /// for a pen. One for all of them in a step. Information only.
     HandwritingBlade,
+    /// What is cut lies on an earlier cut the person ticked, or too near to
+    /// one. Also when a ticked job has no outline: then nobody knows.
+    OnEarlierCut,
+    /// Points of a shape that are no number or farther away than any design
+    /// reaches: they have no place, so it cannot be cut as drawn.
+    PointsLeftOut,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 41] = [
+    pub const ALL: [Code; 45] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -159,6 +171,7 @@ impl Code {
         Code::ClipIgnored,
         Code::ImagesSkipped,
         Code::DashesUnusable,
+        Code::PartsLeftOut,
         Code::NoPaths,
         Code::NothingTraced,
         Code::TraceDownscaled,
@@ -185,9 +198,12 @@ impl Code {
         Code::BridgeThin,
         Code::BridgeUnused,
         Code::DashTooShort,
+        Code::TooManyDashes,
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
         Code::HandwritingBlade,
+        Code::OnEarlierCut,
+        Code::PointsLeftOut,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -205,6 +221,7 @@ impl Code {
             Code::ClipIgnored => "clip_ignored",
             Code::ImagesSkipped => "images_skipped",
             Code::DashesUnusable => "dashes_unusable",
+            Code::PartsLeftOut => "parts_left_out",
             Code::NoPaths => "no_paths",
             Code::NothingTraced => "nothing_traced",
             Code::TraceDownscaled => "trace_downscaled",
@@ -231,9 +248,12 @@ impl Code {
             Code::BridgeThin => "bridge_thin",
             Code::BridgeUnused => "bridge_unused",
             Code::DashTooShort => "dash_too_short",
+            Code::TooManyDashes => "too_many_dashes",
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
             Code::HandwritingBlade => "handwriting_blade",
+            Code::OnEarlierCut => "on_earlier_cut",
+            Code::PointsLeftOut => "points_left_out",
         }
     }
 
@@ -252,6 +272,7 @@ impl Code {
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
             Code::DashesUnusable => "Dashes FlatCraft cannot cut",
+            Code::PartsLeftOut => "Parts left out",
             Code::NoPaths => "No paths",
             Code::NothingTraced => "Nothing traced",
             Code::TraceDownscaled => "Traced at a lower resolution",
@@ -278,9 +299,12 @@ impl Code {
             Code::BridgeThin => "Thin bridge",
             Code::BridgeUnused => "Bridge does nothing",
             Code::DashTooShort => "Dashes too short",
+            Code::TooManyDashes => "Too many dashes",
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
             Code::HandwritingBlade => "Handwriting under a blade",
+            Code::OnEarlierCut => "On an earlier cut",
+            Code::PointsLeftOut => "Broken points",
         }
     }
 
@@ -293,6 +317,7 @@ impl Code {
                 | Code::ClipIgnored
                 | Code::ImagesSkipped
                 | Code::DashesUnusable
+                | Code::PartsLeftOut
                 | Code::NoPaths
                 | Code::NothingTraced
                 | Code::TraceDownscaled
@@ -338,14 +363,20 @@ impl Code {
             | Code::OffsetVanished
             | Code::OffsetPartsLost
             | Code::ShapesHidden
+            | Code::TooManyDashes
             | Code::AutoArrangeOverflow
             | Code::AutoCopyOverflow
             | Code::LinesCutNowhere
+            | Code::PointsLeftOut
+            // It ruins the cut, and it is about what is ticked now, not
+            // about the project.
+            | Code::OnEarlierCut
             // Only an import says it, and its card has a Dismiss.
             | Code::MissingFont
             | Code::ClipIgnored
             | Code::ImagesSkipped
             | Code::DashesUnusable
+            | Code::PartsLeftOut
             | Code::NoPaths
             | Code::NothingTraced
             | Code::TraceDownscaled
@@ -438,6 +469,13 @@ impl Issue {
         self.severity != Severity::Error
             && !self.object_ids.is_empty()
             && self.code.hiding() != Hiding::Never
+            && !self.is_only_in_the_cut()
+    }
+
+    /// True for a pair that is far enough apart in the design and not in the
+    /// cut ([`crossing_in_the_cut`]).
+    fn is_only_in_the_cut(&self) -> bool {
+        self.fixes.iter().any(|f| f.command == SET_MIRROR)
     }
 
     /// True if the hints `input` hides cover this issue.
@@ -494,6 +532,9 @@ pub(crate) fn hide_issue(list: &mut Vec<HiddenIssue>, code: Code, hint: HiddenIs
         list.sort();
     }
 }
+
+/// The command that sets how the cut is mirrored.
+const SET_MIRROR: &str = "job.set_mirror";
 
 /// The commands that hide a hint.
 const IGNORE_ISSUE: &str = "document.ignore_issue";
@@ -636,7 +677,7 @@ pub(crate) fn quoted(name: &str) -> String {
 
 /// "'a'", "'a' and 'b'", "'a', 'b' and 'c'", "'a', 'b' and 3 more". Equal
 /// names are listed once with their count: "'Ellipse 1' (330) and 'Star'".
-fn names(list: &[&str]) -> String {
+pub(crate) fn names(list: &[&str]) -> String {
     let mut counted: Vec<(String, usize)> = Vec::new();
     for name in list {
         let name = quoted(name);
@@ -682,6 +723,45 @@ fn ids_value(ids: &[u64]) -> Value {
 
 // ---------------------------------------------------------------- import-time issues
 
+/// How much it matters that parts of a DXF drawing are not cut, and what to
+/// do about it.
+fn left_out_hint(what: LeftOut) -> (Severity, &'static str) {
+    match what {
+        LeftOut::Text => (
+            Severity::Warning,
+            "Turn the text into lines in your drawing app and import the file again, or write it here with Text.",
+        ),
+        LeftOut::Dimension => (
+            Severity::Info,
+            "Dimensions and their arrows only explain a drawing. If you want to cut them, turn them into lines in your drawing app and import the file again.",
+        ),
+        LeftOut::Hatch => (
+            Severity::Info,
+            "The lines that fill an area are not cut, only the lines around it. If those are missing, draw them in your drawing app and import the file again.",
+        ),
+        LeftOut::Picture => (
+            Severity::Info,
+            "Pictures inside a DXF are not traced. Import the picture file on its own to trace it into outlines.",
+        ),
+        LeftOut::Solid3d => (
+            Severity::Warning,
+            "FlatCraft cuts only flat lines. Save a flat view of the part as DXF in your CAD app and import that.",
+        ),
+        LeftOut::Point => (
+            Severity::Info,
+            "A point has no length, so there is nothing to cut. If you need the mark, draw a small circle or a cross there.",
+        ),
+        LeftOut::Hidden => (
+            Severity::Info,
+            "The drawing hides these parts, most often on a layer that is switched off or frozen. If you want to cut them, show them in your drawing app, save the file and reload it here.",
+        ),
+        LeftOut::Other => (
+            Severity::Warning,
+            "FlatCraft does not know these parts, or they have no lines of their own. Turn them into lines or polylines in your drawing app and import the file again.",
+        ),
+    }
+}
+
 /// The issues an SVG import found in the file itself. Their messages are
 /// the import warnings (`warning_text`), as sentences.
 pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<Issue> {
@@ -690,7 +770,7 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
         .map(|w| {
             let text = sentence(&crate::commands::object::warning_text(w));
             let message = match w {
-                ImportWarning::DashesUnusable { .. } => format!("{}: {text}", quoted(name)),
+                ImportWarning::DashesUnusable { .. } | ImportWarning::LeftOut { .. } => format!("{}: {text}", quoted(name)),
                 _ => text,
             };
             let (code, severity, paths, hint) = match w {
@@ -718,6 +798,10 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
                     *count,
                     "Give each dash and gap 0.1 to 100 mm, with at most 16 lengths, in your drawing app, or pick a line style here.",
                 ),
+                ImportWarning::LeftOut { what, count } => {
+                    let (severity, hint) = left_out_hint(*what);
+                    (Code::PartsLeftOut, severity, *count, hint)
+                }
                 ImportWarning::NoPaths => (
                     Code::NoPaths,
                     Severity::Warning,
@@ -1063,7 +1147,8 @@ pub fn object_bounds(input: &JobInput, o: &JobObject) -> Option<Rect> {
         return cut.bounds(o.id);
     }
     let affine = o.transform.affine(o.local_bounds);
-    cutgeom::cut_bounds_of(&o.geometry, &o.cut, affine, input.knife())
+    let styled = o.line_styles.is_some();
+    cutgeom::cut_bounds_of(&o.geometry, &o.cut, affine, input.knife(), styled)
 }
 
 /// What the report checks with: the cutting area, the flatten tolerance
@@ -1130,9 +1215,46 @@ pub fn check_until(
     ids: Option<&[ObjectId]>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
-    let mut report = check_light_until(input, ids, stop)?;
+    let mut report = check_light_until(input, ids, &|_, _| false, stop)?;
     add_bridges_fixes(input, &mut report.issues);
     Some(report)
+}
+
+thread_local! {
+    /// Inside [`checks_later`].
+    static LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, and in it the commands leave out the checks of the objects they
+/// add or move: their reports have only what reading the files found. The
+/// caller checks the objects once when all is done
+/// ([`crate::unlocked::import_side_by_side`]).
+pub(crate) fn checks_later<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LATER.set(self.0);
+        }
+    }
+    let _reset = Reset(LATER.replace(true));
+    f()
+}
+
+/// Whether the checks come later ([`checks_later`]).
+pub(crate) fn are_checks_later() -> bool {
+    LATER.get()
+}
+
+/// [`check`] of the objects `ids` without comparing the pairs `skip` names.
+pub(crate) fn check_but(
+    input: &JobInput,
+    ids: &[ObjectId],
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
+) -> Report {
+    let mut report = check_light_until(input, Some(ids), skip, &|| false)
+        .expect("a check that is never stopped ends");
+    add_bridges_fixes(input, &mut report.issues);
+    report
 }
 
 /// [`check`] without the "Add bridges" fix of `floating_islands`: that
@@ -1140,14 +1262,18 @@ pub fn check_until(
 /// the waste of the whole cut. For a check in a frame; the window offers
 /// the fix on the stencil hint card, whose check runs on a worker.
 pub fn check_light(input: &JobInput, ids: Option<&[ObjectId]>) -> Report {
-    check_light_until(input, ids, &|| false).expect("a check that is never stopped ends")
+    check_light_until(input, ids, &|_, _| false, &|| false)
+        .expect("a check that is never stopped ends")
 }
 
 fn check_light_until(
     input: &JobInput,
     ids: Option<&[ObjectId]>,
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
+    #[cfg(test)]
+    tests::slow_step("check");
     let limits = Limits::of(input);
     let mut report = Report::default();
     let mut seen: Vec<(Code, Vec<u64>)> = Vec::new();
@@ -1190,13 +1316,67 @@ fn check_light_until(
         }
     }
     report.issues.extend(overflow_issues(input, ids));
+    let sides = Sides::of(input);
     report
         .issues
-        .extend(pair_issues(input, ids, &limits, stop)?);
+        .extend(pair_issues(&sides, ids, &limits, skip, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
     report.issues.extend(handwriting_under_a_blade(input, ids));
+    report.issues.extend(on_earlier_cuts(input, ids));
     mark_hidden(input, &mut report.issues);
     Some(report)
+}
+
+/// `on_earlier_cut`: the objects among `ids` (all when `None`) that lie on an
+/// earlier cut or too near to one, the weeding that may run over one, and each
+/// ticked job whose place is not known.
+fn on_earlier_cuts(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let Some(found) = &input.earlier else {
+        return Vec::new();
+    };
+    let issue = |object_ids: Vec<u64>, message: String, hint: &str| Issue {
+        code: Code::OnEarlierCut,
+        severity: Severity::Warning,
+        hidden: false,
+        object_ids,
+        paths: 0,
+        message,
+        hint: hint.into(),
+        fixes: Vec::new(),
+    };
+    let place = |mut issue: Issue| {
+        issue.fixes.push(Fix {
+            label: "Place next to earlier cuts".into(),
+            description: "Moves the whole design as one block to the nearest free spot.".into(),
+            command: crate::earlier::around::PLACE.into(),
+            args: json!({}),
+        });
+        issue
+    };
+    let mut out = Vec::new();
+    let named = |id: &ObjectId| ids.is_none_or(|ids| ids.contains(id));
+    let near: Vec<&JobObject> = (input.objects.iter())
+        .filter(|o| found.too_near.contains(&o.id) && named(&o.id))
+        .collect();
+    if !near.is_empty() {
+        let list: Vec<&str> = near.iter().map(|o| o.name.as_str()).collect();
+        let message = found.of_objects(&list);
+        let hint = "Move the design to a free spot, or untick the earlier job when another sheet is on the mat.";
+        out.push(place(issue(
+            near.iter().map(|o| o.id.0).collect(),
+            message,
+            hint,
+        )));
+    }
+    if ids.is_none()
+        && let Some(message) = found.of_weeding()
+    {
+        let hint = "Place the whole design next to the earlier cuts, or switch the weeding off.";
+        out.push(place(issue(Vec::new(), message, hint)));
+    }
+    let look = "Look at the mat before you cut, or untick that job.";
+    out.extend((found.not_known().into_iter()).map(|m| issue(Vec::new(), m, look)));
+    out
 }
 
 /// `handwriting_blade`: the handwriting among `ids` (all when `None`) that
@@ -1266,7 +1446,13 @@ pub fn check_selection_until(
     let n = objects.len();
     // Boxes that hold all an object cuts, without cutting it: a box too
     // large only adds an object, never leaves one out.
-    let boxes: Vec<Option<Rect>> = objects.iter().map(cutgeom::loose_bounds).collect();
+    // And one that flips counts on both sides.
+    let boxed = |o: &JobObject| {
+        let b = cutgeom::loose_bounds(o)?;
+        let axis = input.in_place.as_ref().and_then(|p| p.flip.axes.get(&o.id));
+        Some(axis.map_or(b, |x| b.union(reflected(b, *x))))
+    };
+    let boxes: Vec<Option<Rect>> = objects.iter().map(boxed).collect();
     let near = |a: Option<Rect>, b: Option<Rect>, by: f64| matches!((a, b), (Some(a), Some(b)) if a.inflate(by, by).overlaps(b));
     // Merged and visible outlines are cut with the objects over them,
     // and those with theirs: a walk from every needed object.
@@ -1405,6 +1591,30 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     let mut issues = Vec::new();
     let name = quoted(&o.name);
     let id = o.id.0;
+    let affine = o.transform.affine(o.local_bounds);
+    let broken = o.geometry.iter();
+    let broken: usize = broken
+        .map(|p| cutgeom::without_place(&(affine * &p.path)))
+        .sum();
+    if broken > 0 {
+        let what = count(broken, "point has a", "points have a");
+        issues.push(Issue {
+            code: Code::PointsLeftOut,
+            severity: Severity::Warning,
+            hidden: false,
+            object_ids: vec![id],
+            paths: broken,
+            message: format!(
+                "{name}: {what} broken position, so the shape cannot be cut as it was drawn."
+            ),
+            hint: match o.linked {
+                true => "The file has broken numbers there. Open it in your drawing app, draw that shape again or save the file again, then reload it here.",
+                false => "Delete the shape and draw it again.",
+            }
+            .into(),
+            fixes: Vec::new(),
+        });
+    }
     if m.open > 0 {
         // In all lines a filled path is cut as drawn; object outlines cut
         // the edge of its fill, which is closed. They do not close a gap.
@@ -1583,6 +1793,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
+    issues.extend(too_many_dashes(input, o, &shared));
     issues.extend(dash_too_short(input, o, &shared));
     issues.extend(line_styles_unused(input, o, limits, &shared));
     if !input.material.backing {
@@ -1625,6 +1836,22 @@ fn has_exceptions(o: &JobObject) -> bool {
         .is_some_and(|s| s.per_path.iter().flatten().any(|(_, st)| *st != s.object))
 }
 
+/// `too_many_dashes`: the lines of `o` that are cut whole because no line has
+/// so many dashes.
+fn too_many_dashes(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
+    let lines = input.cut_geometry().whole.get(&o.id)?.lines;
+    Some(Issue {
+        code: Code::TooManyDashes,
+        severity: Severity::Warning,
+        hidden: false,
+        object_ids: shared.to_vec(),
+        paths: lines,
+        message: cutgeom::whole_warning(&o.name, lines),
+        hint: "Use longer dashes and gaps, or cut the line in shorter parts.".into(),
+        fixes: Vec::new(),
+    })
+}
+
 /// `dash_too_short`: the shortest cut of the styles `o` cuts with (its own
 /// style, the styles of its lines, a pattern from its file) when it is
 /// below [`min_dash_mm`]. In Merged and Visible outline only the object's
@@ -1647,12 +1874,21 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
     } else {
         styles.per_path.iter().flatten().map(|(_, st)| st).collect()
     };
+    // A line that is cut whole has no dash.
+    let geometry = input.cut_geometry();
+    let whole = geometry.whole.get(&o.id);
+    let has_dashes =
+        |st: &flatcraft_core::line_style::LineStyle| whole.is_none_or(|w| w.dashed.contains(st));
     let shortest = used
         .into_iter()
+        .filter(|st| has_dashes(st))
         .filter_map(cut_of)
         .filter(|v| *v < min && mm(*v) != mm(min))
         .reduce(f64::min)?;
-    let own_too_short = cut_of(&styles.object).is_some_and(|v| v < min && mm(v) != mm(min));
+    let own_too_short = Some(&styles.object)
+        .filter(|st| has_dashes(st))
+        .and_then(cut_of)
+        .is_some_and(|v| v < min && mm(v) != mm(min));
     let fix = match &styles.object {
         flatcraft_core::line_style::LineStyle::Fold { gap_mm, .. }
         | flatcraft_core::line_style::LineStyle::TearOff { gap_mm, .. }
@@ -3164,7 +3400,7 @@ impl Lines {
                         cur.clear();
                     }
                 };
-            kurbo::flatten(piece.path.iter(), tolerance.max(0.01), |el| match el {
+            flatcraft_path::flatten::lines(piece.path.iter(), tolerance.max(0.01), |el| match el {
                 PathEl::MoveTo(q) => {
                     finish(&mut cur, false, &mut lines);
                     cur.push(q);
@@ -3439,8 +3675,103 @@ fn drawn(input: &JobInput, o: &JobObject) -> bool {
 /// A pair inside a group, and whether its hint is turned off.
 type GroupPair = ([ObjectId; 2], bool);
 
+/// `b` on the other side of the vertical line at `x`.
+fn reflected(b: Rect, x: f64) -> Rect {
+    Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1)
+}
+
+/// The job as it is cut, and the design where the cut mirrors each group in
+/// place and that may bring two objects together or apart.
+struct Sides<'a> {
+    cut: std::borrow::Cow<'a, JobInput>,
+    design: Option<std::borrow::Cow<'a, JobInput>>,
+}
+
+impl<'a> Sides<'a> {
+    fn of(input: &'a JobInput) -> Self {
+        use std::borrow::Cow;
+        let own = Cow::Borrowed(input);
+        let moves = |p: &&crate::job::InPlace| moves_a_pair(input, &p.flip);
+        let Some(in_place) = input.in_place.as_ref().filter(moves) else {
+            return Self {
+                cut: own,
+                design: None,
+            };
+        };
+        let other = Cow::Owned(input.turned_in_place(&in_place.flip));
+        let (cut, design) = match in_place.done {
+            true => (own, other),
+            false => (other, own),
+        };
+        Self {
+            cut,
+            design: Some(design),
+        }
+    }
+}
+
+/// Whether `flip` can change how two objects lie to each other: they flip
+/// across different lines, and on one of their sides they are near.
+fn moves_a_pair(input: &JobInput, flip: &crate::mirror::CutFlip) -> bool {
+    let cut = input.cut_geometry();
+    let reach = gap_limit_mm(Limits::of(input).min_feature_mm) / 2.0;
+    let (axes, boxes): (Vec<Option<f64>>, Vec<Rect>) = input
+        .objects
+        .iter()
+        .filter(|o| o.visible && o.cut_enabled && !crate::bridge::is_bridge(o))
+        .filter_map(|o| {
+            let b = cut.bounds(o.id)?;
+            let axis = flip.axes.get(&o.id).copied();
+            let both = axis.map_or(b, |x| b.union(reflected(b, x)));
+            Some((axis, both.inflate(reach, reach)))
+        })
+        .unzip();
+    touching_boxes(&boxes)
+        .into_iter()
+        .any(|(i, j)| axes[i] != axes[j])
+}
+
+/// The pairs that are far enough apart in the design and meet in the cut,
+/// which mirrors each group in place, for the plan of that cut. The other
+/// pairs are for the check of the design ([`check`]).
+pub(crate) fn crossing_in_the_cut(input: &JobInput) -> Vec<Issue> {
+    if input.in_place.as_ref().is_none_or(|p| !p.done) {
+        return Vec::new();
+    }
+    let sides = Sides::of(input);
+    if sides.design.is_none() {
+        return Vec::new();
+    }
+    let all = pair_issues(&sides, None, &Limits::of(input), &|_, _| false, &|| false);
+    let mut all = all.unwrap_or_default();
+    all.retain(Issue::is_only_in_the_cut);
+    all
+}
+
+/// What becomes of two objects that overlap; `pen`: they are drawn.
+fn cuts_both(pen: bool) -> &'static str {
+    match pen {
+        true => "the pen draws both, one over the other",
+        false => "the knife cuts through both",
+    }
+}
+
+/// The hint about a pair that only the cut brings together.
+const IN_PLACE_HINT: &str = "Set Mirror to Whole layout, then everything keeps its place to each other. Or move the two apart, or arrange the design again.";
+
+/// "Mirror the whole sheet": the answer that keeps the design as it lies.
+fn whole_sheet_fix() -> Fix {
+    Fix {
+        label: "Mirror the whole sheet".into(),
+        description: "Sets Mirror to Whole layout, so the whole cut is flipped as one piece. The design does not change. One undo step.".into(),
+        command: SET_MIRROR.into(),
+        args: json!({ "mirror": "layout" }),
+    }
+}
+
 /// The hints about pairs of objects that nearly touch or overlap, for
-/// the pairs with at least one object of `ids` (every pair when `None`).
+/// the pairs with at least one object of `ids` (every pair when `None`),
+/// but not the pairs `skip` names.
 /// Only objects that are cut count: a hidden or skipped object is not on
 /// the sheet. Objects on two different sheets are no pair ([`on_one_sheet`]),
 /// and of the objects a pen draws in one step only an overlap is named: a
@@ -3451,12 +3782,17 @@ type GroupPair = ([ObjectId; 2], bool);
 /// (`Document::ignored_groups`) is marked as hidden here; a pair turned off
 /// (`Document::ignored_pairs`) counts in its group's hint only when all of
 /// them are, which hides that hint too.
+///
+/// It is about the job as it is cut. A pair that meets there and not in the
+/// design gets words of its own, and nothing hides it.
 fn pair_issues(
-    input: &JobInput,
+    sides: &Sides<'_>,
     ids: Option<&[ObjectId]>,
     limits: &Limits,
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Vec<Issue>> {
+    let input: &JobInput = &sides.cut;
     let cut = input.cut_geometry();
     let tolerance = limits.tolerance_mm.max(0.01);
     let limit = gap_limit_mm(limits.min_feature_mm);
@@ -3499,8 +3835,25 @@ fn pair_issues(
         l.per_bridge.keys().map(|id| l.hosts_of(*id)).collect()
     });
     let cutting = cutting_steps(input);
+    // Whether the pair is as near in the design: true without one of its own.
+    let in_design = |a: &JobObject, b: &JobObject, overlap: bool| {
+        let Some(design) = sides.design.as_deref() else {
+            return true;
+        };
+        let cut = design.cut_geometry();
+        let lines = |o: &JobObject| Lines::of(cut.pieces(o.id), tolerance);
+        let (Some(la), Some(lb)) = (lines(a), lines(b)) else {
+            return false;
+        };
+        match pair_of(&la, &lb, limit, tolerance) {
+            Some(Pair::Overlap) => true,
+            Some(Pair::Close { .. }) => !overlap,
+            None => false,
+        }
+    };
     let ctx = PairContext {
         input,
+        design: sides.design.as_deref().unwrap_or(input),
         cutting: &cutting,
         limits,
         limit,
@@ -3518,7 +3871,7 @@ fn pair_issues(
             return None;
         }
         let (a, b) = (cuttable[i].0, cuttable[j].0);
-        if !wanted(a) && !wanted(b) {
+        if (!wanted(a) && !wanted(b)) || skip(a.id, b.id) {
             continue;
         }
         if follows(a, b) || follows(b, a) || !on_one_sheet(input, &cutting, a, b) {
@@ -3571,6 +3924,45 @@ fn pair_issues(
             }
             continue;
         }
+        let only_in_the_cut = match &pair {
+            Some(p) => !in_design(a, b, matches!(p, Pair::Overlap)),
+            None => false,
+        };
+        if let (true, Some(p)) = (only_in_the_cut, &pair) {
+            let names = [capitalized(&seen_name(&cut, a)), seen_name(&cut, b)];
+            let (code, how) = match p {
+                Pair::Overlap => (
+                    Code::ObjectsOverlap,
+                    format!(
+                        "overlap once each is flipped in its place, so {}",
+                        cuts_both(pen)
+                    ),
+                ),
+                Pair::Close { gap } => (
+                    Code::ObjectsClose,
+                    format!(
+                        "are only {} apart once each is flipped in its place, so the blade may tear the strip between them",
+                        mm(*gap)
+                    ),
+                ),
+            };
+            out.push(Issue {
+                code,
+                severity: match pen {
+                    true => Severity::Info,
+                    false => Severity::Warning,
+                },
+                hidden: false,
+                object_ids: vec![a.id.0, b.id.0],
+                paths: 0,
+                message: format!("{} and {} {how}.", names[0], names[1]),
+                hint: IN_PLACE_HINT.into(),
+                fixes: std::iter::once(whole_sheet_fix())
+                    .chain(move_apart_fix(&ctx, &lines_of, i, j))
+                    .collect(),
+            });
+            continue;
+        }
         match pair {
             Some(Pair::Overlap) => {
                 out.push(Issue {
@@ -3583,11 +3975,7 @@ fn pair_issues(
                         "{} and {} overlap, so {}.",
                         capitalized(&seen_name(&cut, a)),
                         seen_name(&cut, b),
-                        if pen {
-                            "the pen draws both, one over the other"
-                        } else {
-                            "the knife cuts through both"
-                        }
+                        cuts_both(pen)
                     ),
                     hint: OBJECTS_OVERLAP_HINT.into(),
                     fixes: merge_fix(input, a, b)
@@ -3687,6 +4075,8 @@ fn pair_issues(
 /// grown box and which boxes touch.
 struct PairContext<'a> {
     input: &'a JobInput,
+    /// Where the objects are for a command that moves them.
+    design: &'a JobInput,
     cutting: &'a std::collections::BTreeSet<StepId>,
     limits: &'a Limits,
     limit: f64,
@@ -3843,13 +4233,13 @@ fn move_apart_fix<'a>(
             o.unit == unit
         }
     };
-    let movers: Vec<&JobObject> = ctx.input.objects.iter().filter(|o| moves(o)).collect();
+    let movers: Vec<&JobObject> = ctx.design.objects.iter().filter(|o| moves(o)).collect();
     let any_shown = movers.iter().any(|o| o.visible);
     let start = movers
         .iter()
         .filter(|o| o.visible || !any_shown)
         .map(|o| {
-            object_bounds(ctx.input, o)
+            object_bounds(ctx.design, o)
                 .unwrap_or_else(|| Rect::from_points(o.transform.center_mm, o.transform.center_mm))
         })
         .reduce(|x, y| x.union(y))?;
@@ -4307,9 +4697,22 @@ pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    type SlowStep = Box<dyn Fn(&str)>;
+
     thread_local! {
         /// How many pairs of boxes the pair check compared on this thread.
         pub(crate) static PAIR_BOX_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Called on this thread before each check ("check") and before an
+        /// object is cut ("cut").
+        pub(crate) static SLOW_STEPS: std::cell::RefCell<Option<SlowStep>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn slow_step(what: &str) {
+        SLOW_STEPS.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f(what);
+            }
+        });
     }
 
     use super::*;
@@ -4332,6 +4735,42 @@ pub(crate) mod tests {
         i.object_ids.clear();
         mark_hidden(&input, std::slice::from_mut(&mut i));
         assert!(!i.hidden);
+    }
+
+    /// A point that is no number has no place. It is told
+    /// once for an object, however many there are.
+    #[test]
+    fn points_without_a_place_are_told_once() {
+        let mut doc = sheet_doc(3);
+        let id = doc.objects[1].id;
+        let bad = |doc: &flatcraft_core::document::Document| -> Vec<Issue> {
+            let all = check(&input_of(doc), None).issues;
+            let of = |i: &Issue| i.code.as_str() == "points_left_out";
+            all.into_iter().filter(of).collect()
+        };
+        assert!(bad(&doc).is_empty());
+        let o = doc.get_mut(id).unwrap();
+        let mut paths = o.geometry.to_vec();
+        for y in [5.0, 6.0] {
+            paths[0].path.line_to((f64::NAN, y));
+        }
+        o.geometry = std::sync::Arc::new(paths);
+        let told = bad(&doc);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((&told[0].object_ids, told[0].paths), (&vec![id.0], 2));
+        assert_eq!(told[0].severity, Severity::Warning);
+        let says = "'shape 1': 2 points have a broken position,";
+        assert!(told[0].message.starts_with(says), "{told:?}");
+        // Without a file there is nothing to repair and reload.
+        assert_eq!(told[0].hint, "Delete the shape and draw it again.");
+        doc.get_mut(id).unwrap().link = Some(flatcraft_core::document::SourceLink {
+            path: "/drawings/star.svg".into(),
+            relative: None,
+            sha256: String::new(),
+            modified: None,
+            anchor_dir: None,
+        });
+        assert!(bad(&doc)[0].hint.ends_with("reload it here."));
     }
 
     /// Only an inside outline blames its distance; outside or both ways
@@ -4608,7 +5047,24 @@ pub(crate) mod tests {
                 Code::MissingFont
             ]
         );
-        for i in svg_issues(ObjectId(1), "o", &all) {
+        let kinds = [
+            LeftOut::Text,
+            LeftOut::Dimension,
+            LeftOut::Hatch,
+            LeftOut::Picture,
+            LeftOut::Solid3d,
+            LeftOut::Point,
+            LeftOut::Hidden,
+            LeftOut::Other,
+        ];
+        let left_out = kinds.map(|what| ImportWarning::LeftOut { what, count: 4 });
+        let issues = svg_issues(ObjectId(1), "o", &left_out);
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.code == Code::PartsLeftOut && i.paths == 4)
+        );
+        for i in svg_issues(ObjectId(1), "o", &all).iter().chain(&issues) {
             assert!(i.code.import_only());
             assert!(!i.message.contains('\u{2014}') && !i.hint.contains('\u{2014}'));
         }

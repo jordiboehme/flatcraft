@@ -589,7 +589,14 @@ fn two_groups_side_by_side_settle_and_reopen_the_same() {
     let knife = knife_of(&s);
     let doc = &mut s.doc_mut().document;
     let before = doc.clone();
-    let arranged = pass::run(doc, &before, knife, true);
+    let arranged = pass::run(
+        doc,
+        &before,
+        knife,
+        true,
+        &Default::default(),
+        &Default::default(),
+    );
     assert!(arranged.contains(&ObjectId(ga)) && arranged.contains(&ObjectId(gb)));
     let ids = |d: &flatcraft_core::document::Document| -> Vec<ObjectId> {
         d.objects.iter().map(|o| o.id).collect()

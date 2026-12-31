@@ -45,11 +45,15 @@
 //! restore lines of entries and the result lines `read` counts never leave
 //! the log, since the material tips read only the log.
 //!
-//! Two more folders stand beside the log, both named by entry id: the
-//! pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), and
-//! what the jobs in Recent need to run again (`recent-jobs/`,
-//! [`crate::jobs::stored`]). The second is deleted as soon as Recent does
-//! not show the job any more or the person removes it; its log line stays.
+//! Four more folders stand beside the log, with files named by entry id:
+//! the pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), what
+//! the jobs in Recent need to run again (`recent-jobs/`,
+//! [`crate::jobs::stored`]) and where the jobs of a plotter cut
+//! (`cut-outlines/`, [`crate::outlines`]). The second is deleted as soon as
+//! Recent does not show the job any more or the person removes it; its log
+//! line stays. The third stays longer, but goes with a removal too. The
+//! fourth (`cutting/`, [`crate::begun`]) has a note for each job that is cut
+//! right now, and becomes a line here when FlatCraft does not see the end.
 //!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
@@ -68,6 +72,7 @@ use flatcraft_materials::facts::CutIntent;
 use flatcraft_materials::record::{CutResult, Local, OwnRecord, RecordOrigin, ResultRecord};
 use serde::{Deserialize, Serialize};
 
+use crate::cut_list::CutDesign;
 use crate::machines::MachineId;
 
 /// The log's file name in the config dir.
@@ -134,6 +139,20 @@ pub enum JobEnd {
     /// The person cancelled the job on the plotter's own panel: never
     /// rated ([`CANCELLED_NOT_RATED`]).
     CancelledAtPlotter,
+}
+
+impl JobEnd {
+    /// The end of a job that FlatCraft did not see the end of.
+    pub(crate) fn closed_while_cut() -> Self {
+        Self::Failed {
+            reason: CLOSED_WHILE_CUT.into(),
+        }
+    }
+
+    /// Whether nobody knows how the job ended ([`CLOSED_WHILE_CUT`]).
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Failed { reason } if reason == CLOSED_WHILE_CUT)
+    }
 }
 
 /// One step of a logged job, with the settings it ran with.
@@ -231,6 +250,14 @@ pub const PEN_NOT_RATED: &str = "This job only drew with the pen, so there is no
 /// Why a job that did not finish cannot be rated.
 pub const NOT_DONE_NOT_RATED: &str =
     "This job did not finish, so its cut cannot be rated. Send it again and rate that one.";
+
+/// Why a job failed that FlatCraft did not see the end of: it crashed, was
+/// killed or was closed meanwhile ([`crate::begun`]). A reason and not an end
+/// of its own ([`JobEnd`]), so FlatCraft 0.5.0 reads the line and says the
+/// same. This text is saved data: it is in people's cut logs, and
+/// [`JobEnd::is_unknown`] compares it. Never change it.
+pub const CLOSED_WHILE_CUT: &str =
+    "FlatCraft was closed while this was cut. Maybe not all of it is cut.";
 
 /// Why a job cancelled on the plotter's own panel cannot be rated.
 pub const CANCELLED_NOT_RATED: &str =
@@ -348,6 +375,17 @@ pub struct CutEntry {
     /// to run it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_cut: bool,
+    /// The designs of the cut list that were packed together for this job,
+    /// with the numbers that were in it; empty for any other job. New in
+    /// 0.6.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub designs: Vec<CutDesign>,
+    /// Whether anything of a job for a plotter may have reached it: false for
+    /// one that ended before its first byte. Missing on lines before 0.6.0
+    /// and on any other job. Ask [`CutEntry::reached_plotter`], which knows
+    /// the rated files too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached: Option<bool>,
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -537,6 +575,9 @@ pub struct CutLog {
     /// The angle of each blade that has one, by machine id and blade id:
     /// that of the last line for it.
     pub blade_angles: std::collections::HashMap<(String, String), f64>,
+    /// The results (their `local.id`) whose line names no machine model,
+    /// while their plotter has one by now ([`CutLog::name_models`]).
+    pub named_later: HashSet<String>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -566,6 +607,16 @@ impl CutEntry {
     /// person rated it, which says that they cut it.
     pub fn was_cut(&self) -> bool {
         !self.is_test() && (!self.is_saved_file() || self.rating.is_some())
+    }
+
+    /// Whether a plotter got anything of the job, so that it takes room on
+    /// its sheet: `None` when nobody knows. A job that was saved as a file
+    /// did once the person rated it.
+    pub fn reached_plotter(&self) -> Option<bool> {
+        match self.is_saved_file() {
+            true => self.rating.is_some().then_some(true),
+            false => self.reached,
+        }
     }
 
     /// A cut of a design with this material: what the material's last
@@ -598,6 +649,9 @@ impl CutEntry {
         }
         if self.end == Some(JobEnd::CancelledAtPlotter) {
             return Err(CANCELLED_NOT_RATED);
+        }
+        if self.end.as_ref().is_some_and(JobEnd::is_unknown) {
+            return Err(CLOSED_WHILE_CUT);
         }
         if self.end != Some(JobEnd::Done) {
             return Err(NOT_DONE_NOT_RATED);
@@ -735,6 +789,47 @@ impl Here {
 }
 
 impl CutLog {
+    /// Gives the results that name no machine model the one their plotter
+    /// has now: `model_of` says it for the cut a result rates, with the
+    /// first blade of that model. The first blade of such a plotter had
+    /// no id of the material data then, so it gets that, too. The file stays
+    /// as it is.
+    ///
+    /// They count from now on where cuts are counted, the fit too. "Your
+    /// setting" never reads them ([`CutLog::named_later`]): the person never
+    /// saw one on that plotter.
+    pub(crate) fn name_models(
+        &mut self,
+        model_of: impl Fn(Option<&CutEntry>) -> Option<(String, String)>,
+    ) {
+        if self.records.iter().all(|r| !r.record.machine.is_empty()) {
+            return;
+        }
+        let entries: HashMap<&str, &CutEntry> =
+            self.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        for r in &mut self.records {
+            if !r.record.machine.is_empty() {
+                continue;
+            }
+            let entry = r.local.entry.as_deref().and_then(|id| entries.get(id));
+            let Some((model, first)) = model_of(entry.copied()) else {
+                continue;
+            };
+            r.record.machine = model;
+            if r.record.blade.is_empty() || r.record.blade == crate::machine_tools::FIRST_BLADE {
+                let key = |blade: &str| (r.local.machine_id.clone(), blade.to_string());
+                let was = self
+                    .blade_angles
+                    .get(&key(crate::machine_tools::FIRST_BLADE));
+                if let Some(deg) = was.copied() {
+                    self.blade_angles.entry(key(&first)).or_insert(deg);
+                }
+                r.record.blade = first;
+            }
+            self.named_later.insert(r.local.id.clone());
+        }
+    }
+
     /// The angle the blade `blade` (a blade id of a cut) of the machine
     /// `machine_id` had when it last cut or was rated, when it was known. A blade
     /// that is still there has the one in the machine's list.
@@ -2131,6 +2226,8 @@ mod tests {
             hpgl_speed: None,
             again_of: None,
             test_cut: false,
+            designs: Vec::new(),
+            reached: None,
             rating: None,
             recipe: None,
             notes: Vec::new(),
@@ -3586,6 +3683,17 @@ mod tests {
         assert!(log.get("c0").is_none(), "the log was compacted");
         assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
         assert!(archived(dir.path(), 2025).is_empty());
+    }
+
+    /// It is in the logs of people: with other words those jobs would be plain
+    /// failures ([`JobEnd::is_unknown`]).
+    #[test]
+    fn the_words_of_an_unknown_end_never_change() {
+        assert_eq!(
+            CLOSED_WHILE_CUT,
+            "FlatCraft was closed while this was cut. Maybe not all of it is cut."
+        );
+        assert!(JobEnd::closed_while_cut().is_unknown());
     }
 
     #[test]

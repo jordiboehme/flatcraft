@@ -34,6 +34,7 @@ use flatcraft_core::geometry::CutPath;
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
+use crate::commands::import::SeenFile;
 use crate::commands::project::{LoadNotes, OpenParams, install_open, load_open, load_open_bytes};
 use crate::jobs::stored::{self, Unusable};
 use crate::jobs::{FrozenJob, JobId, again};
@@ -41,6 +42,10 @@ use crate::registry::Command;
 use crate::session::{
     CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session, internal_error,
 };
+
+mod arrange;
+
+pub use arrange::{ArrangePreview, preview_arrange};
 
 /// What a command that runs off the lock was doing, for the error when
 /// the document changed on both tries ([`changed_error`]); `None` for a
@@ -102,7 +107,9 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// `debug.report_inline`), built off the lock, `journal.list`, which
 /// reads the whole journal off the lock, `journal.note`, which reads
 /// the archives off it, and `object.handwriting` and
-/// `object.set_handwriting`, which write off it. A caller that does not hold the
+/// `object.set_handwriting`, which write off it, and the commands of the
+/// cut list, which read, join, plan and write off it, and `earlier.get`,
+/// which reads the outlines off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
@@ -112,6 +119,8 @@ pub fn may_run_unlocked(id: &str) -> bool {
         || crate::commands::debug::is_report(id)
         || crate::commands::journal::reads_off_the_lock(id)
         || crate::commands::handwriting::writes(id)
+        || crate::commands::cut_list::is_one(id)
+        || id == crate::commands::earlier::GET
 }
 
 /// The error of a command whose document changed on both tries.
@@ -164,17 +173,19 @@ impl Key {
 
 /// The first step of every command here, under the lock: what
 /// [`Session::execute`] does before it runs a command.
-fn begin(s: &mut Session, origin: Origin) {
+pub(crate) fn begin(s: &mut Session, origin: Origin) {
     if origin == Origin::Agent {
         s.mark_agent_activity();
     }
     s.refresh_prefs(std::time::Instant::now());
     s.follow_machines();
+    // What it takes from the design is after the moves, not in the middle.
+    s.settle_moves();
 }
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is
 /// the plain internal error of `id`.
-fn compute<T>(
+pub(crate) fn compute<T>(
     id: &str,
     hook: Option<crate::session::UnlockedHook>,
     step: impl FnOnce() -> Result<T, CommandError>,
@@ -223,6 +234,14 @@ pub const SEND_NOT_ACTIVE: &str = "Another document became active, so nothing wa
 /// another one is active (a command the window runs under the lock).
 pub fn not_active() -> CommandError {
     CommandError::Refused(NOT_ACTIVE.into())
+}
+
+/// The error of [`import_side_by_side`] when a file changed since it was
+/// looked at.
+pub fn files_changed() -> CommandError {
+    CommandError::Refused(
+        "A file changed before I could import it, so I imported nothing. Import it again.".into(),
+    )
 }
 
 /// The error of a command whose document was closed (or replaced, as a
@@ -279,6 +298,9 @@ fn execute_on(
     origin: Origin,
     pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
 ) -> Result<Value, CommandError> {
+    if let Some(again) = crate::earlier::around::reads(id) {
+        crate::earlier::around::catch_up_in(session, doc, again);
+    }
     if id == "job.send" {
         return send(session, doc, params, origin, None);
     }
@@ -298,7 +320,10 @@ fn execute_on(
         };
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
-        return crate::commands::jobs::control(&runner, id, params, origin, allow, adopted);
+        let mut reply =
+            crate::commands::jobs::control(&runner, id, params, origin, allow, adopted)?;
+        crate::commands::jobs::tell_blade(&lock(session), &mut reply);
+        return Ok(reply);
     }
     if id == "journal.note" {
         // The target and, for a job of this session or one in the cut
@@ -352,6 +377,18 @@ fn execute_on(
         };
         return compute(id, hook, || prepared.finish());
     }
+    if crate::commands::cut_list::is_one(id) {
+        return crate::commands::cut_list::execute(session, id, params, origin);
+    }
+    if id == crate::commands::earlier::GET {
+        return crate::commands::earlier::execute(session, params, origin);
+    }
+    if crate::commands::arrange::is_by_shape(id, &params) {
+        return by_shape(session, doc, id, params, origin, pace);
+    }
+    if let Some(ids) = crate::commands::earlier::named_in(id, &params) {
+        return around_named(session, doc, id, params, origin, ids);
+    }
     if crate::commands::handwriting::writes(id) {
         return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());
     }
@@ -379,7 +416,7 @@ fn execute_on(
             PreparedExport::write,
         ),
         "tools.offset_series" => series(session, doc, params, origin, what),
-        _ if rebases(id) => rebase(session, doc, id, params, origin, what),
+        _ if rebases(id) => rebase(session, doc, id, params, origin, what, None),
         _ => split(
             session,
             doc,
@@ -390,6 +427,82 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// `arrange.auto` by shape: packed off the lock on a snapshot, and stored when
+/// the design and the ticks of the earlier cuts are as they were. `pace` stops
+/// it, then nothing moves.
+fn by_shape(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
+) -> Result<Value, CommandError> {
+    let named = match crate::commands::earlier::named_in(id, &params) {
+        None => None,
+        Some(ids) => {
+            let (asked, hook) = {
+                let mut s = lock(session);
+                begin(&mut s, origin);
+                let st = &s.docs[target(&s, doc, id)?];
+                let asked = crate::earlier::around::Asked::of_design(&s, st, ids);
+                (asked, s.unlocked_hook.clone())
+            };
+            Some(Arc::new(compute(id, hook, || asked.read())?))
+        }
+    };
+    split(
+        session,
+        doc,
+        id,
+        origin,
+        "the objects were arranged",
+        |scratch| {
+            scratch.pace.clone_from(&pace);
+            run_known(scratch, id, params.clone(), origin, named.clone())
+        },
+        Ok,
+    )
+}
+
+/// `id` in the active document of `s` with the earlier cuts the call names, and
+/// how the design lies to them in the answer.
+fn run_known(
+    s: &mut Session,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    named: Option<Arc<crate::earlier::around::Named>>,
+) -> Result<Value, CommandError> {
+    let mut reply = knowing(s, named.clone(), |s| s.execute(id, params, origin))?;
+    if let Some(named) = named {
+        reply["around"] = named.answer_in(s, s.doc());
+    }
+    Ok(reply)
+}
+
+/// `id` under the lock, around the earlier cuts `ids` that this call names
+/// ([`crate::earlier::around::Named`]). Their outlines are read before, off the
+/// lock.
+fn around_named(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    ids: Vec<String>,
+) -> Result<Value, CommandError> {
+    let (asked, hook) = {
+        let mut s = lock(session);
+        begin(&mut s, origin);
+        let st = &s.docs[target(&s, doc, id)?];
+        let asked = crate::earlier::around::Asked::of_design(&s, st, ids);
+        (asked, s.unlocked_hook.clone())
+    };
+    let named = Arc::new(compute(id, hook, || asked.read())?);
+    locked_with(session, doc, id, params, origin, Some(named))
 }
 
 /// Writes by hand ([`crate::handwriting`]): checked and planned under the
@@ -410,9 +523,10 @@ fn by_hand(
     let (job, turn, hook) = {
         let mut s = lock(session);
         begin(&mut s, origin);
+        s.refresh_prefs_now();
         let index = target(&s, doc, id)?;
         let doc_id = s.docs[index].id();
-        let job = hand::begin(&s, doc_id, ask)?;
+        let job = hand::begin(&s, doc_id, ask.of(&s)?)?;
         pace.set_document(doc_id);
         let turn = match job.new_lines().is_empty() {
             true => None,
@@ -420,11 +534,18 @@ fn by_hand(
         };
         (job, turn, s.unlocked_hook.clone())
     };
-    let still = || job.still_fits(&lock(session));
+    let still = || {
+        let mut s = lock(session);
+        // Another window may have removed the hand.
+        s.refresh_prefs_now();
+        job.still_fits(&s)
+    };
     let written = compute(id, hook, || {
         hand::write(&job, turn.as_ref(), &|_, _| (), &still)
     })?;
-    hand::store(&mut lock(session), job, written, origin)
+    let mut s = lock(session);
+    s.refresh_prefs_now();
+    hand::store(&mut s, job, written, origin)
 }
 
 /// `id` under the lock, as [`Session::execute`] runs it: in `doc` only while
@@ -435,6 +556,19 @@ fn locked(
     id: &str,
     params: Value,
     origin: Origin,
+) -> Result<Value, CommandError> {
+    locked_with(session, doc, id, params, origin, None)
+}
+
+/// [`locked`] with the earlier cuts the call names, and how the design lies to
+/// them in the answer.
+fn locked_with(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    named: Option<Arc<crate::earlier::around::Named>>,
 ) -> Result<Value, CommandError> {
     let mut s = lock(session);
     match doc {
@@ -449,8 +583,27 @@ fn locked(
             );
             Err(internal_error(id))
         }
-        Some(_) | None => s.execute(id, params, origin),
+        Some(_) | None => run_known(&mut s, id, params, origin, named),
     }
+}
+
+/// Runs `run` with the earlier cuts that one call names. They are gone after
+/// it, also when it panics: the session goes on, and the next call names its
+/// own.
+fn knowing<T>(
+    s: &mut Session,
+    named: Option<Arc<crate::earlier::around::Named>>,
+    run: impl FnOnce(&mut Session) -> T,
+) -> T {
+    struct Call<'a>(&'a mut Session);
+    impl Drop for Call<'_> {
+        fn drop(&mut self) {
+            self.0.earlier_call = None;
+        }
+    }
+    s.earlier_call = named;
+    let call = Call(s);
+    run(&mut *call.0)
 }
 
 /// The refusal of a send whose plotter is no longer the one the person
@@ -497,11 +650,12 @@ pub fn run_again(
         (today, Arc::clone(&s.jobs), document, entry.path.clone())
     };
     // The design it names is the one of the log, not of the file.
-    let job = FrozenJob {
+    let mut job = FrozenJob {
         document,
         path,
         ..again::rebuild(&stored, today, only)?
     };
+    stored::carry_design(&config_dir, entry_id, &mut job);
     Ok(runner.submit(job))
 }
 
@@ -715,7 +869,7 @@ pub fn queue_window_send(
     let (click, planned) = {
         let mut s = lock(session);
         let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, false)?;
-        let planned = still_planned(&s, planned)?;
+        let planned = still_planned(&s, planned, &click)?;
         (click, planned)
     };
     match planned {
@@ -738,12 +892,25 @@ pub fn window_file_click(
 ) -> Result<(crate::jobs::send::Click, Option<Planned>), CommandError> {
     let mut s = lock(session);
     let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, true)?;
-    let planned = still_planned(&s, planned)?;
+    let planned = still_planned(&s, planned, &click)?;
     Ok((click, planned))
 }
 
 /// `planned`, while it is the plan of the active document as the cut lies.
-fn still_planned(s: &Session, planned: Option<Planned>) -> Result<Option<Planned>, CommandError> {
+/// Never while an outline of an earlier cut on its sheets is not read: that
+/// plan could not keep off it, and the click would have to read the file.
+fn still_planned(
+    s: &Session,
+    planned: Option<Planned>,
+    click: &crate::jobs::send::Click,
+) -> Result<Option<Planned>, CommandError> {
+    let to = crate::destination::Destination {
+        machine: Some(click.machine().clone()),
+        plotter: click.profile().clone(),
+    };
+    if !crate::earlier::around::is_read(s, s.doc(), to) {
+        return Ok(None);
+    }
     let doc = &s.doc().document;
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
@@ -915,6 +1082,120 @@ pub fn rebases(id: &str) -> bool {
     )
 }
 
+/// What [`import_side_by_side`] warns of when the check of the objects that
+/// landed broke off.
+pub const NOT_CHECKED: &str = "I could not check the new objects for problems.";
+
+/// The import of the window's "Which pages do you want?": `object.import`
+/// with `files` (its parameter of that name), and with more than one new
+/// object also `arrange.side_by_side`, together one undo step. Off the lock,
+/// in `doc` or else the active document, as [`execute_in`] and [`execute`]
+/// run an import.
+///
+/// The reply is the one of `object.import` with the report of the new places,
+/// and besides:
+/// - `pages`: how many of the new objects are pages.
+/// - `left_out`: `{path, pages, only_pictures}` of the pages with nothing to
+///   cut; they are in `warnings` too.
+/// - `own_places`: `[id, dx, dy]` of each object that was moved, what moves
+///   it back to the place its file gives it ([`to_own_places`]).
+/// - `revision`: the document's revision with it.
+///
+/// The objects land first and are checked then, once and off the lock. When
+/// that breaks off, `warnings` has [`NOT_CHECKED`].
+///
+/// When a file of `seen` is not the one that was looked at any more, nothing
+/// is imported and the error is [`files_changed`].
+pub fn import_side_by_side(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    files: Value,
+    seen: Vec<SeenFile>,
+) -> Result<Value, CommandError> {
+    let id = "object.import";
+    let command = crate::commands::import::ImportSideBySide::new(files, seen)?;
+    // They are laid out around the earlier cuts.
+    crate::earlier::around::catch_up_in(session, doc, true);
+    let what = stale_policy(id).unwrap_or_default();
+    let mut reply = rebase(
+        session,
+        doc,
+        id,
+        Value::Null,
+        Origin::User,
+        what,
+        Some(&command),
+    )?;
+    let checked = compute(id, None, || {
+        check_landed(session, &mut reply);
+        Ok(())
+    });
+    if checked.is_err()
+        && let Some(warnings) = reply["warnings"].as_array_mut()
+    {
+        // The import is in the document, so it is no error.
+        warnings.push(NOT_CHECKED.into());
+    }
+    Ok(reply)
+}
+
+/// Adds the checks of the objects that landed with `reply` to its report.
+/// The lock is held only to take the document as it is now and to give the
+/// cut geometry back.
+fn check_landed(session: &Mutex<Session>, reply: &mut Value) {
+    let list = |v: &Value| -> Vec<ObjectId> {
+        let ids = v.as_array().into_iter().flatten();
+        ids.filter_map(Value::as_u64).map(ObjectId).collect()
+    };
+    let (ids, doc_id) = (list(&reply["imported"]), reply["doc_id"].as_u64());
+    let Some(doc_id) = doc_id.filter(|_| !ids.is_empty()) else {
+        return;
+    };
+    let scratch = {
+        let s = lock(session);
+        // Closed meanwhile: nobody can look at them.
+        let Ok(index) = s.doc_index(doc_id) else {
+            return;
+        };
+        s.scratch_of(index)
+    };
+    let Ok(mut input) = crate::job::JobInput::unbuilt(&scratch) else {
+        return;
+    };
+    let st = scratch.doc();
+    input.earlier = crate::earlier::around::found(&scratch, st);
+    if input.plotter.id == st.document.job.plotter_id {
+        // The canvas builds the same: one waits for the other.
+        input = input.shared((
+            doc_id,
+            st.revision(),
+            scratch.profiles.revision(),
+            scratch.materials_revision(),
+        ));
+    }
+    let checks = crate::report::check(&input, Some(&ids));
+    lock(session).offer_cut_geometry(doc_id, st.revision(), &input);
+    let mut report: crate::report::Report =
+        serde_json::from_value(reply["report"].clone()).unwrap_or_default();
+    report.extend(checks);
+    reply["report"] = report.to_json();
+}
+
+/// Moves objects of the open document `doc_id` back by the `own_places` of
+/// [`import_side_by_side`], as one undo step. The active document stays.
+pub fn to_own_places(
+    s: &mut Session,
+    doc_id: u64,
+    places: &[(u64, f64, f64)],
+) -> Result<Value, CommandError> {
+    let index = s.doc_index(doc_id)?;
+    let active = std::mem::replace(&mut s.active, index);
+    let command = crate::commands::import::ToOwnPlaces(places.to_vec());
+    let result = s.run_prepared(&command, Origin::User);
+    s.active = active.min(s.docs.len().saturating_sub(1));
+    result
+}
+
 /// The command that splits a design by colour.
 const SPLIT: &str = "object.split_by_colour";
 
@@ -990,7 +1271,8 @@ fn stored_at(
 /// import lands whatever happened to the other objects. Only when the
 /// replay needs a slow step the record did not make (the target object's
 /// bytes or settings, or the blade offset changed) is the result dropped
-/// and the command tried once more.
+/// and the command tried once more. `prepared` runs instead of the registry
+/// command `id`, with its own parameters.
 fn rebase(
     session: &Mutex<Session>,
     doc: Option<u64>,
@@ -998,7 +1280,12 @@ fn rebase(
     params: Value,
     origin: Origin,
     what: &str,
+    prepared: Option<&dyn Command>,
 ) -> Result<Value, CommandError> {
+    let go = |s: &mut Session, params: Value| match prepared {
+        Some(command) => s.run_prepared(command, origin),
+        None => s.execute(id, params, origin),
+    };
     // The document it runs in is pinned at the first snapshot, also for
     // an agent: a tab switch meanwhile never moves it to another one.
     let mut doc = doc;
@@ -1022,7 +1309,7 @@ fn rebase(
         };
         let mut memo = None;
         let result = compute(id, hook, || {
-            let (r, m) = crate::memo::record(|| scratch.execute(id, params.clone(), origin));
+            let (r, m) = crate::memo::record(|| go(&mut scratch, params.clone()));
             memo = Some(m);
             r
         });
@@ -1056,7 +1343,7 @@ fn rebase(
         let current_base = s.docs[index].twin_base();
         let mut missed = false;
         let applied = compute(id, None, || {
-            let (r, m) = crate::memo::replay(memo, || current.execute(id, params.clone(), origin));
+            let (r, m) = crate::memo::replay(memo, || go(&mut current, params.clone()));
             missed = m;
             r
         });
@@ -1293,14 +1580,20 @@ fn split<T>(
     run: impl Fn(&mut Session) -> Result<T, CommandError>,
     finish: impl FnOnce(T) -> Result<Value, CommandError>,
 ) -> Result<Value, CommandError> {
+    // What by shape goes around: a tick changes no design.
+    let ticks = |s: &Session, index: usize| {
+        let asks = id == crate::commands::arrange::AUTO;
+        asks.then(|| crate::earlier::around::Around::of(s, &s.docs[index]))
+    };
     for _ in 0..TRIES {
-        let (mut scratch, key, base, hook) = {
+        let (mut scratch, key, ticked, base, hook) = {
             let mut s = lock(session);
             begin(&mut s, origin);
             let index = target(&s, doc, id)?;
             (
                 s.scratch_of(index),
                 Key::of(&s, index),
+                ticks(&s, index),
                 s.docs[index].twin_base(),
                 s.unlocked_hook.clone(),
             )
@@ -1316,7 +1609,8 @@ fn split<T>(
             };
             // An agent's command reads the active document: another one
             // active now is a change too.
-            let fresh = Key::of(&s, index) == key && (doc.is_some() || index == s.active);
+            let same = Key::of(&s, index) == key && ticks(&s, index) == ticked;
+            let fresh = same && (doc.is_some() || index == s.active);
             if fresh {
                 let twin = scratch
                     .docs
@@ -1638,6 +1932,107 @@ mod tests {
     use std::sync::Arc;
 
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="50" height="30"/></svg>"#;
+
+    fn empty_session(dir: &std::path::Path) -> Arc<Mutex<Session>> {
+        let config = dir.join("config");
+        let profiles = flatcraft_device::ProfileStore::load(&config).unwrap();
+        std::fs::create_dir_all(dir.join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.join("output")))
+            .save(&config)
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
+        Arc::new(Mutex::new(Session::new(profiles, prefs, false, config)))
+    }
+
+    /// A command that panics leaves nothing of its call to the next one.
+    #[test]
+    fn what_one_call_names_is_gone_after_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = empty_session(dir.path());
+        let call = || {
+            let mut s = lock(&s);
+            knowing(&mut s, Some(Arc::default()), |s| {
+                assert!(s.earlier_call.is_some());
+                panic!("a command")
+            })
+        };
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+        assert!(ended.is_err());
+        assert_eq!(lock(&s).earlier_call, None);
+    }
+
+    /// An import of pages is checked once, at the final places, and never
+    /// while the window waits for the session: not when the document changed
+    /// meanwhile either.
+    #[test]
+    fn pages_are_checked_once_and_never_under_the_lock() {
+        use crate::report::tests::SLOW_STEPS;
+        let dir = tempfile::tempdir().unwrap();
+        // Something tiny, so the check has something to say about each page.
+        let page: (&str, &[u8]) = (
+            "/MediaBox [0 0 200 200]",
+            b"20 20 50 30 re S 100 100 1 1 re f",
+        );
+        let pdf = dir.path().join("a.pdf");
+        let bytes = flatcraft_import::pdf::testing::pages_pdf(&[page; 3], &[]);
+        std::fs::write(&pdf, bytes).unwrap();
+        let svg = dir.path().join("b.svg");
+        std::fs::write(&svg, SVG).unwrap();
+        for files in [
+            serde_json::json!([{ "path": pdf, "pages": [1, 2, 3] }, { "path": svg }]),
+            serde_json::json!([{ "path": pdf, "pages": [2] }]),
+        ] {
+            let mut replies = Vec::new();
+            for nudged in [false, true] {
+                let folder = dir.path().join(format!("{nudged}{}", files[0]["pages"]));
+                std::fs::create_dir(&folder).unwrap();
+                let s = empty_session(&folder);
+                let old = serde_json::json!({ "svg": SVG, "name": "old" });
+                let old = execute(&s, "object.import_svg", old, Origin::User).unwrap();
+                let nudge = move |s: &Mutex<Session>| {
+                    let by = serde_json::json!({ "ids": [old["id"]], "dx_mm": 1.0 });
+                    let mut s = s.lock().unwrap();
+                    s.execute("object.move", by, Origin::User).unwrap();
+                };
+                if nudged {
+                    let weak = Arc::downgrade(&s);
+                    s.lock().unwrap().unlocked_hook =
+                        Some(UnlockedHook(Arc::new(move |_: &str| {
+                            nudge(&weak.upgrade().unwrap());
+                        })));
+                } else {
+                    nudge(&s);
+                }
+                let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let (log, session) = (steps.clone(), s.clone());
+                SLOW_STEPS.set(Some(Box::new(move |what| {
+                    let held = session.try_lock().is_err();
+                    log.borrow_mut().push((what.to_string(), held));
+                })));
+                let mut r = import_side_by_side(&s, None, files.clone(), Vec::new()).unwrap();
+                SLOW_STEPS.set(None);
+                let steps = steps.borrow();
+                assert!(steps.iter().all(|(_, held)| !held), "{nudged}: {steps:?}");
+                let checks = steps.iter().filter(|(what, _)| what == "check").count();
+                assert_eq!(checks, 1, "{nudged}: {steps:?}");
+                assert!(
+                    s.lock().unwrap().current_cut_geometry().is_some(),
+                    "the window does not cut it again"
+                );
+                // The same as a check now, after what the files had.
+                let ids = serde_json::json!({ "ids": r["imported"] });
+                let mut now = s.lock().unwrap();
+                let now = now.execute("document.check", ids, Origin::User).unwrap();
+                assert_eq!(r["report"], now, "{nudged}");
+                assert!(!now["issues"].as_array().unwrap().is_empty(), "{now}");
+                for own in ["doc_id", "revision"] {
+                    r.as_object_mut().unwrap().remove(own);
+                }
+                replies.push(r);
+            }
+            assert_eq!(replies[0], replies[1]);
+        }
+    }
 
     /// The apply step on a changed document cuts only what changed: the
     /// new object's pieces come from the snapshot run.

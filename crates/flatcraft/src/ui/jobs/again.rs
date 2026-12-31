@@ -38,7 +38,8 @@ pub const RUN_AGAIN: &str = "Run it again";
 /// The chevron beside [`RUN_AGAIN`], which opens its menu.
 pub const RUN_MENU: &str = "Run it again menu";
 /// Its card.
-pub const RUN_MENU_CARD: &str = "More ways to use this job: as a file for a USB stick.";
+pub const RUN_MENU_CARD: &str =
+    "More ways to use this job: as a file for a USB stick, or its design on the cut list.";
 /// Why it is dimmed while the job is read.
 pub const BUSY: &str = "FlatCraft is reading this job. It is in the line in a moment.";
 /// Why it is dimmed while another job is read.
@@ -58,12 +59,16 @@ pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file
 /// file, but as many steps as the job has
 /// ([`flatcraft_engine::journal::use_plan`]).
 pub const NEVER_SAVED: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
+/// Why it is dimmed for a job that was cut together from the cut list.
+pub const JOINED: &str = "This job was cut together from your cut list, so there is no single project to open. To get its settings back, open one of its designs in Layout. Then go to the Journal, pick the job and press Use on the open design.";
 /// Why it is dimmed when the project file is gone, and what an open of it
 /// that finds no file says.
 pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
 /// [`NEVER_SAVED`] on the card of a job that waits: the Journal does not
 /// have that one yet, only the earlier job it repeats.
 pub const NEVER_SAVED_INSTEAD: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then go to the Journal, pick that job and press Use on the open design. Cancel this one, you do not need it then.";
+/// [`JOINED`] on the same card.
+pub const JOINED_INSTEAD: &str = "This job was cut together from your cut list, so there is no single project to open. To get its settings back, open one of its designs in Layout. Then go to the Journal, pick the earlier job and press Use on the open design. Cancel this one, you do not need it then.";
 /// [`FILE_GONE`] on the same card.
 pub const FILE_GONE_INSTEAD: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then go to the Journal, pick that job and press Use on the open design. Cancel this one, you do not need it then.";
 /// Why it is dimmed for a job the log does not have.
@@ -79,29 +84,29 @@ pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Lay
 
 /// What a repeat on a roll does not do: its cutter may start behind the last
 /// cut by now, and the bytes say nothing of where the roll lies.
-pub const ROLL_MOVED_ON: &str = "On a roll it may miss the old lines, as the plotter can start somewhere else by now. To go over the lines twice, set more passes in the step.";
-
-/// What the button does, up to its last sentence, for a job or one step.
-fn puts(what: &str, how: &str) -> String {
-    format!(
-        "Puts {what} in the line again, exactly as it was {how} then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design."
-    )
-}
+pub const ROLL_MOVED_ON: &str = "On a roll it may miss the old lines.";
+/// Why, and what to do about it.
+const ROLL_MORE: &str =
+    "On a roll the plotter can start elsewhere: to go over the lines twice, set more passes.";
+/// What the button is for.
+const ONE_MORE: &str = "Makes one more of the same; your open design stays as it is.";
 
 /// The card of [`RUN_AGAIN`] for the picked `row`, or for one `step` of it.
 pub fn run_card(row: Option<&JobRow>, step: bool) -> String {
-    let lasts = if row.is_some_and(|r| r.writes_file) {
-        "It writes a new file and replaces none.".to_string()
-    } else {
-        format!("{ROLL_MOVED_ON} The start check comes first, so nothing moves yet.")
-    };
     let what = if step { "only this step" } else { "this job" };
     let how = if row.is_some_and(|r| r.saved) {
         "saved"
     } else {
         "sent"
     };
-    format!("{} {lasts}", puts(what, how))
+    let puts = format!("Puts {what} in the line again, as it was {how} then.");
+    if row.is_some_and(|r| r.writes_file) {
+        format!("{puts} It writes a new file and replaces none.\n{ONE_MORE}")
+    } else {
+        format!(
+            "{puts} Nothing moves yet. {ROLL_MOVED_ON}\n{ONE_MORE} The start check comes first. {ROLL_MORE}"
+        )
+    }
 }
 
 /// Queues the job of a log entry, or one step of it, again.
@@ -202,6 +207,7 @@ pub(super) fn ask(st: &JobsState) -> Option<Ask> {
 pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     match &row.key {
         RowKey::Job(_) => Some(NOT_LOGGED),
+        RowKey::Entry(_) if !row.designs.is_empty() => Some(JOINED),
         // The picked job has a [`Held`] while its design is open.
         RowKey::Entry(_) => file_why(st, row.project.as_deref(), st.held.is_some())
             .or_else(|| st.held.as_ref()?.why),
@@ -253,6 +259,8 @@ pub(crate) struct Instead {
     of: String,
     /// The project file that entry names.
     project: Option<PathBuf>,
+    /// It was cut together from the cut list.
+    joined: bool,
     /// Why the button is dimmed, set every frame of Jobs
     /// ([`FlatCraftApp::pump_use_instead`]).
     pub why: Option<&'static str>,
@@ -274,6 +282,7 @@ impl Instead {
         Some(Self {
             of: job.again.as_ref()?.of.clone(),
             project: job.path.clone(),
+            joined: job.is_joined(),
             why: Some(FILE_LOOKING),
             held: None,
         })
@@ -380,6 +389,9 @@ impl FlatCraftApp {
                     material: None,
                     only: false,
                 });
+                if let Some((entry, step)) = &of {
+                    self.count_again(id, entry, *step);
+                }
                 let now = (self.clock)();
                 self.ui.jobs.rest_until = Some(now + SEND_REST);
                 ctx.request_repaint_after(SEND_REST);
@@ -395,6 +407,27 @@ impl FlatCraftApp {
                 }
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// The new job `id` repeats the one of `entry`. When that broke off and
+    /// gave its pieces back to the cut list, they count for the new job now,
+    /// as after "Cut together". One step of several does not cut a piece whole.
+    fn count_again(&mut self, id: JobId, entry: &str, step: Option<usize>) {
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        let was = (jobs.iter()).find(|j| j.id != id && j.cut_log_entry.as_deref() == Some(entry));
+        let Some(was) = was else {
+            return;
+        };
+        if step.is_some() && was.steps.len() > 1 {
+            return;
+        }
+        let st = &mut self.ui.jobs;
+        if st.cut.ticks.sent_again(id, was.id) {
+            st.cut.numbers_changed();
+            let name = jobs.iter().find(|j| j.id == id).unwrap_or(was);
+            st.together.jobs.push((id, name.name.clone()));
         }
     }
 
@@ -448,6 +481,7 @@ impl FlatCraftApp {
             .or_else(|| {
                 let why = file_why(&self.ui.jobs, instead.project.as_deref(), doc_id.is_some())?;
                 Some(match why {
+                    NEVER_SAVED if instead.joined => JOINED_INSTEAD,
                     NEVER_SAVED => NEVER_SAVED_INSTEAD,
                     FILE_GONE => FILE_GONE_INSTEAD,
                     other => other,

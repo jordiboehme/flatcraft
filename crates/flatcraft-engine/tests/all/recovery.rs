@@ -464,6 +464,30 @@ fn flush_writes_every_dirty_document() {
     assert_eq!(names(inst.dir()).len(), 4, "two copies");
 }
 
+/// While arrow keys move something beside a group by shape the group waits, and
+/// no copy is taken of that. A crash cannot wait: it writes what there is.
+#[test]
+fn a_design_that_waits_is_copied_later_but_not_lost_in_a_crash() {
+    let (mut shop, _, wall) = crate::by_shape_work::with_wall();
+    let copies = |s: &Session| recovery::copies(s, &Default::default(), 1).len();
+    assert_eq!(copies(&shop.s), 1);
+    crate::by_shape_work::nudge(
+        &mut shop,
+        wall,
+        60.0,
+        flatcraft_engine::session::Origin::User,
+    );
+    assert_eq!(copies(&shop.s), 0);
+    let dir = shop.d.out.path().join("copies");
+    fs::create_dir_all(&dir).unwrap();
+    let shared = Mutex::new(shop.s);
+    assert_eq!(flush(&shared, &dir, 1), 1);
+    assert_eq!(names(&dir).len(), 2);
+    let mut s = shared.into_inner().unwrap();
+    assert!(s.settle_moves(), "the crash hook settles nothing");
+    assert_eq!(copies(&s), 1);
+}
+
 #[test]
 fn flush_does_not_wait_for_a_held_lock() {
     let d = dirs();

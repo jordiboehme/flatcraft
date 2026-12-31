@@ -64,7 +64,7 @@ pub fn import_filters(all_name: &str, kind: Option<FileKind>) -> Vec<(String, Ve
 pub fn import_request() -> FileRequest {
     FileRequest {
         title: "Import".into(),
-        filters: import_filters("SVG, PDF or image", None),
+        filters: import_filters("SVG, PDF, DXF or image", None),
         ..Default::default()
     }
 }
@@ -105,7 +105,7 @@ fn name_key(name: &str) -> Vec<(u32, usize, String)> {
 pub enum DropKind {
     /// A FlatCraft project: `project.open`.
     Project,
-    /// An SVG, a PDF or an image: `object.import`.
+    /// An SVG, a PDF, a DXF or an image: `object.import`.
     Import,
     Unsupported,
 }
@@ -819,7 +819,7 @@ fn controls(ui: &mut Ui, d: &mut TraceDialog) -> bool {
 /// The card of Auto, with the size a trace leaves out on this plotter.
 fn auto_card(limit_offset_mm: f64) -> String {
     if limit_offset_mm == 0.0 {
-        return "Let FlatCraft pick it. The blade offset of your plotter is 0, so it counts as a pen, and no shape is too small for it.".into();
+        return "Lets FlatCraft pick it.\nThe blade offset of your plotter is 0, so it counts as a pen, and no shape is too small for it.".into();
     }
     format!(
         "{}, {} here.",

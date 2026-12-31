@@ -29,7 +29,7 @@ use flatcraft_engine::jobs::{FrozenJob, JobId, JobState, Payload, StepState, Tra
 use flatcraft_engine::journal::{self, EndKind, Filter, Sort};
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{Machine, MachineId, Machines, blade_cut_m};
-use flatcraft_engine::materials::recent_materials;
+use flatcraft_engine::materials::{NO_PANEL_VALUE, recent_materials};
 use flatcraft_engine::mirror::CHOOSE_FIRST;
 use flatcraft_engine::registry;
 use flatcraft_engine::save_file::{
@@ -268,11 +268,14 @@ fn a_note_goes_to_the_newer_of_cut_and_file() {
 
 /// Transports that open nothing and keep what they were given.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<(usize, Vec<Vec<u8>>)>>, Option<PlotterProfile>);
+pub(crate) struct Fake(
+    pub(crate) Arc<Mutex<(usize, Vec<Vec<u8>>)>>,
+    pub(crate) Option<PlotterProfile>,
+);
 
 impl Fake {
     /// How often a plotter was opened, and what it got.
-    fn got(&self) -> (usize, Vec<Vec<u8>>) {
+    pub(crate) fn got(&self) -> (usize, Vec<Vec<u8>>) {
         self.0.lock().unwrap().clone()
     }
 }
@@ -315,9 +318,9 @@ impl TransportFactory for Fake {
 const JINKA: &str = "jinka-xl-pro-721";
 
 /// A design with a square for one machine of a preset, on [`Fake`].
-struct Shop {
-    d: Dirs,
-    s: Session,
+pub(crate) struct Shop {
+    pub(crate) d: Dirs,
+    pub(crate) s: Session,
     m: MachineId,
     fake: Fake,
 }
@@ -336,7 +339,7 @@ fn values(s: &mut Session, step: u64) {
     run(s, "steps.set", what);
 }
 
-fn shop(preset: &str) -> Shop {
+pub(crate) fn shop(preset: &str) -> Shop {
     let d = dirs();
     let mut s = session(&d);
     let info = s.profiles.plotters().into_iter().find(|p| p.id == preset);
@@ -379,12 +382,17 @@ impl Shop {
     }
 
     /// The job as the click for a file freezes it.
-    fn job(&self) -> FrozenJob {
+    pub(crate) fn job(&self) -> FrozenJob {
         self.click().unwrap().freeze(None).unwrap().into_job()
     }
 
     /// Saves `job` with the session of the shop.
-    fn save(self, job: &FrozenJob, to: &Path, taken: Taken) -> (Self, Result<Saved, CommandError>) {
+    pub(crate) fn save(
+        self,
+        job: &FrozenJob,
+        to: &Path,
+        taken: Taken,
+    ) -> (Self, Result<Saved, CommandError>) {
         self.save_as(job, to, taken, Origin::User)
     }
 
@@ -1488,9 +1496,9 @@ fn an_agent_saves_without_being_allowed_to_cut() {
         r["files"],
         json!([
             { "path": files[0], "step_id": 1, "step": "Step 1", "material": material,
-              "material_colour": "#D02020", "tool": "blade", "tool_name": null },
+              "panel": NO_PANEL_VALUE, "material_colour": "#D02020", "tool": "blade", "tool_name": null },
             { "path": files[1], "step_id": pen, "step": "Eyes", "material": material,
-              "material_colour": null, "tool": "pen", "tool_name": null },
+              "panel": null, "material_colour": null, "tool": "pen", "tool_name": null },
         ])
     );
     assert!(files[0].to_str().unwrap().contains("fox_1_red-"));

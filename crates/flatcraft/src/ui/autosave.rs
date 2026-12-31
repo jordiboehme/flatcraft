@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use flatcraft_engine::handwriting::hands::Hand;
 use flatcraft_engine::recovery::{self, AUTOSAVE_INTERVAL, Instance, Pending};
 
 use super::{FlatCraftApp, lock};
@@ -31,6 +32,9 @@ pub struct Autosave {
     pub instance: Option<Arc<Instance>>,
     /// Doc id to the revision of its last copy.
     written: HashMap<u64, u64>,
+    /// The hands as they were at the last pass: a new name of one goes into
+    /// the copies too, and changes no document.
+    hands: Vec<Hand>,
     /// When the next pass is due, by the window's clock.
     next: Option<Instant>,
     /// The pass that writes, with the copies it wrote.
@@ -56,6 +60,9 @@ impl std::fmt::Debug for Autosave {
             .finish()
     }
 }
+
+/// When a pass is tried again that came in the middle of a run of moves.
+const AFTER_MOVES: Duration = Duration::from_secs(1);
 
 impl Autosave {
     /// The document `doc_id` has a copy already (a recovered copy that was
@@ -122,7 +129,15 @@ pub fn pump(app: &mut FlatCraftApp, ctx: &egui::Context) {
     let a = &mut app.autosave;
     let due = *a.next.get_or_insert(now + AUTOSAVE_INTERVAL);
     if now >= due {
-        a.next = Some(now + AUTOSAVE_INTERVAL);
+        // The design of a run of keys comes right after them, with its groups
+        // at their new places. The others do not wait for it.
+        let moving = lock(&app.session).is_moving();
+        let wait = if moving {
+            AFTER_MOVES
+        } else {
+            AUTOSAVE_INTERVAL
+        };
+        a.next = Some(now + wait);
         // One pass at a time: a pass still running skips this one.
         if a.worker.is_none() {
             write_pass(app, ctx, &dir);
@@ -172,6 +187,14 @@ fn write_pass(app: &mut FlatCraftApp, ctx: &egui::Context, dir: &Path) {
         .map_or(0, |d| d.as_secs());
     let mut pending = {
         let s = lock(&app.session);
+        let hands = &s.prefs.handwriting.hands;
+        if app.autosave.hands != *hands {
+            app.autosave.hands.clone_from(hands);
+            app.autosave
+                .written
+                .values_mut()
+                .for_each(|r| *r = u64::MAX);
+        }
         recovery::copies(&s, &app.autosave.written, now_s)
     };
     // A recovered copy that opened without a path keeps its name, so a

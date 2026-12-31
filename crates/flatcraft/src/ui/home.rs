@@ -30,7 +30,7 @@ pub const SUBTITLE: &str = "Create a project, open a recent one, or try a sample
 pub enum Start {
     /// An empty project on the default mat and plotter, in Layout.
     Empty,
-    /// Pick an SVG, a PDF or an image, then import it into a new project.
+    /// Pick designs or pictures, then import them into a new project.
     Import,
     /// Pick a project file and open it.
     Open,
@@ -73,8 +73,8 @@ pub const NEW_CARDS: [NewCard; 4] = [
         start: Start::Import,
         icon: Icon::Import,
         title: "Import design...",
-        line: || "SVG, PDF or a picture into a new project".into(),
-        hint: "Pick one or more design files. They land in a new project, ready to place. SVG and PDF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
+        line: || "SVG, PDF, Illustrator, DXF or a picture".into(),
+        hint: "Brings one or more design files into a new project, ready to place.\nSVG, PDF, Illustrator and DXF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
     },
     NewCard {
         start: Start::Open,
@@ -88,7 +88,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::TestPatterns,
         title: "Test patterns",
         line: || "Check force, blade and size".into(),
-        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.",
+        hint: "Opens a new project with numbered tests to cut before the real thing. Trust, but verify.\nIt starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test.",
     },
 ];
 
@@ -851,16 +851,7 @@ fn recent_row(
             Vec2::new(locate_w, h),
         );
         let l = ui.place(locate, egui::Button::new("Locate..."));
-        groups::card(
-            &l,
-            "Locate...",
-            &format!(
-                "{name} is no longer at {}. Show FlatCraft where it went, and the list points there from now on.",
-                row.path.display()
-            ),
-            None,
-            false,
-        );
+        groups::card(&l, "Locate...", &locate_card(&name, &row.path), None, false);
         if l.clicked() {
             actions.push(Action::LocateRecent(row.path.clone()));
         }
@@ -924,7 +915,7 @@ fn recent_row(
         )
     } else if row.open.is_some() {
         format!(
-            "{name} is open in a tab. Click to go there. Right-click to take it off the list.\n{}",
+            "{name} is open in a tab. A click goes there. Right-click to take it off the list.\n{}",
             row.path.display()
         )
     } else {
@@ -938,7 +929,7 @@ fn recent_row(
     } else {
         format!("{}\n{hint}", row.description)
     };
-    groups::card(&resp, &name, &hint, None, false);
+    groups::card(&resp, &name, &groups::kept(&hint), None, false);
     resp.context_menu(|ui| {
         let r = ui.button("Remove from list");
         groups::card(
@@ -1029,13 +1020,22 @@ pub const DISCARD_BODY: &str = "There is no undo for it. Your saved project file
 /// The line of the Discard question for a copy without one.
 pub const DISCARD_UNSAVED_BODY: &str = "There is no undo for it.";
 
+/// The card of Locate on a project that is gone from `path`.
+pub fn locate_card(name: &str, path: &std::path::Path) -> String {
+    let name = groups::kept(name);
+    format!(
+        "{name} is no longer at {}. Show FlatCraft where it went, and the list points there from now on.",
+        groups::kept(&path.display().to_string())
+    )
+}
+
 /// The card of a recovered row.
 pub fn recovered_row_card(entry: &flatcraft_engine::recovery::Entry) -> String {
-    let name = &entry.name;
+    let name = groups::kept(&entry.name);
     match &entry.original {
         Some(path) => format!(
             "A copy of {name} with changes that were never saved. Its project file: {}",
-            path.display()
+            groups::kept(&path.display().to_string())
         ),
         None => format!("A copy of {name} that has no project file yet."),
     }

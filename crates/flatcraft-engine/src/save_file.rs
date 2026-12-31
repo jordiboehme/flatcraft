@@ -93,6 +93,8 @@ pub struct Saved {
     pub log_error: Option<String>,
     /// Why the job cannot run again from the Journal. The files are fine.
     pub not_stored: Option<String>,
+    /// Why its design was not kept. The files are fine, and it runs again.
+    pub design_not_kept: Option<String>,
 }
 
 // -------------------------------------------------------- what is said of it
@@ -155,6 +157,7 @@ pub(crate) fn reply(job: &FrozenJob, saved: &Saved) -> Value {
             "step_id": s.step.id.0,
             "step": s.step.name,
             "material": s.material,
+            "panel": s.panel,
             "material_colour": s.step.material_colour.map(to_hex),
             "tool": s.tool.tool(),
             "tool_name": s.tool.name(),
@@ -173,6 +176,7 @@ pub(crate) fn reply(job: &FrozenJob, saved: &Saved) -> Value {
         "entry_id": saved.entry_id,
         "log_error": saved.log_error,
         "not_stored": saved.not_stored.as_deref().or_else(|| never_kept(job)),
+        "design_not_kept": saved.design_not_kept,
     })
 }
 
@@ -193,6 +197,13 @@ pub(crate) fn not_a_folder(path: &Path) -> Result<(), CommandError> {
         return Err(folder(path));
     }
     Ok(())
+}
+
+/// Refuses a `path` no job can be saved to: not a full one, or a folder. It
+/// looks at the disk.
+pub fn check_path(path: &Path) -> Result<(), CommandError> {
+    full_path(path)?;
+    not_a_folder(path)
 }
 
 fn folder(path: &Path) -> CommandError {
@@ -243,7 +254,7 @@ pub fn stored(config_dir: &Path, entry_id: &str) -> Result<FrozenJob, CommandErr
     // The design it names is the one of the log, not of the file.
     let mut document = entry.document.clone();
     stored::cut_name(&mut document);
-    Ok(FrozenJob {
+    let mut job = FrozenJob {
         document,
         path: entry.path.clone(),
         at_click: None,
@@ -256,7 +267,9 @@ pub fn stored(config_dir: &Path, entry_id: &str) -> Result<FrozenJob, CommandErr
             },
         }),
         ..was.clone()
-    })
+    };
+    stored::carry_design(config_dir, entry_id, &mut job);
+    Ok(job)
 }
 
 /// The step `i` of the [`stored`] `job` alone, counted from 0, named like a
@@ -562,16 +575,22 @@ fn folder_missing(dir: &Path) -> String {
     )
 }
 
+/// Why the system did not let FlatCraft write, in plain words and as a
+/// clause. `None` for a rare reason: then only the system can say it.
+pub fn plain(e: &io::Error) -> Option<&'static str> {
+    Some(match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full",
+        ErrorKind::ReadOnlyFilesystem => "the disk is write protected",
+        ErrorKind::PermissionDenied => "FlatCraft may not write there",
+        ErrorKind::NotFound => "its folder is not there any more",
+        _ => return None,
+    })
+}
+
 /// Why `path` could not be written. With `left`, something of it could not
 /// be taken away again.
 fn unwritable(path: &Path, e: &io::Error, left: bool) -> String {
-    let why = match e.kind() {
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".to_string(),
-        ErrorKind::ReadOnlyFilesystem => "the disk is write protected".to_string(),
-        ErrorKind::PermissionDenied => "FlatCraft may not write there".to_string(),
-        ErrorKind::NotFound => "its folder is not there any more".to_string(),
-        _ => e.to_string(),
-    };
+    let why = plain(e).map_or_else(|| e.to_string(), str::to_owned);
     let end = match left {
         true => "An unfinished file may be left there, so do not cut from it.",
         false => "Nothing was saved.",
@@ -795,13 +814,15 @@ fn write_and_log(
         entry_id: None,
         log_error: None,
         not_stored: None,
+        design_not_kept: None,
     };
     let machine = Machines::read(config_dir)
         .ok()
         .and_then(|m| m.get(&job.machine).cloned());
-    let (logged, not_stored) = log(config_dir, job, files, machine.as_ref());
+    let (logged, unkept) = log(config_dir, job, files, machine.as_ref());
     let saved = Saved {
-        not_stored,
+        not_stored: unkept.data,
+        design_not_kept: unkept.design,
         ..saved
     };
     Ok(match logged {
@@ -817,13 +838,13 @@ fn write_and_log(
 }
 
 /// The entry of `job`, saved as `files`, in the cut log, with what it needs
-/// to run again. Returns its id, and why that data could not be kept.
+/// to run again. Returns its id, and what could not be kept.
 fn log(
     dir: &Path,
     job: &FrozenJob,
     files: Vec<PathBuf>,
     machine: Option<&Machine>,
-) -> (Result<String, String>, Option<String>) {
+) -> (Result<String, String>, entry::Unkept) {
     let dirty = job.path.is_some() && job.at_click.is_some_and(|d| d.dirty);
     let logged = entry::Ended {
         id: cutlog::new_id(),
@@ -834,11 +855,12 @@ fn log(
         steps: vec![StepState::Done; job.steps.len()],
         target: Target::Saved { files },
         end: JobEnd::Done,
+        reached: None,
     };
     let entry = entry::of(dir, job, logged, machine);
     let angles = entry::new_angles(dir, job, &entry, machine);
     let kept = stored::not_kept(job).is_none();
-    let (appended, not_stored) =
+    let (appended, unkept) =
         entry::log_then_store(dir, angles, &entry, kept, || entry::store(dir, job, &entry));
     let several = job.steps.len() > 1;
     let logged = appended.map(|()| entry.id).map_err(|e| {
@@ -846,7 +868,7 @@ fn log(
         eprintln!("warning: the {files} saved, but the cut log could not be written: {e}");
         format!("The {files} saved, but the cut log could not be written: {e}")
     });
-    (logged, not_stored)
+    (logged, unkept)
 }
 
 /// Notes the folder of `to` at the machine of `job`, for the next file of the
@@ -877,6 +899,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::cutlog::CutEntry;
     use crate::jobs::send::click_for_file;
     use crate::prefs::Preferences;
 
@@ -959,6 +982,34 @@ mod tests {
         let job = click.freeze(None).unwrap().into_job();
         assert_eq!(job.steps.len(), 3);
         (Mutex::new(s), job)
+    }
+
+    /// The design is written last: when it cannot be, the job stays whole.
+    #[test]
+    fn a_full_disk_does_not_lose_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, job) = three_steps(dir.path());
+        assert!(job.design.is_held());
+        let entry: CutEntry = serde_json::from_value(json!({
+            "id": "e", "date": "2026-12-27T11:00:00Z", "document": "Fox",
+            "plotter_id": "p", "plotter": "P", "material_id": "v", "material": "V",
+            "mat_id": "m", "mat": "M", "speed": 5, "force": 10, "passes": 1,
+            "strategy": "quality",
+            "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+            "target": { "kind": "usb" },
+        }))
+        .unwrap();
+        // A folder where the design's file would go.
+        let path = crate::jobs::stored::design_path(dir.path(), "e").unwrap();
+        std::fs::create_dir_all(path.join("in the way")).unwrap();
+        let unkept = entry::store(dir.path(), &job, &entry);
+        assert_eq!(unkept.data, None);
+        let why = unkept.design.expect("it says why");
+        assert!(
+            why.starts_with("The design of this job could not be kept"),
+            "{why}"
+        );
+        assert_eq!(crate::jobs::stored::look(dir.path(), "e"), Ok(()));
     }
 
     /// All files in `dir` with their bytes, the hidden ones too.

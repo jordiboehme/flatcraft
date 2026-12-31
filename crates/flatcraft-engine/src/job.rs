@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_core::document::{
-    CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, Step, StepId, Tool,
+    CutOptions, Document, GroupId, JobSettings, KeepMode, Mirror, ObjectId, Step, StepId, Tool,
     WeedSettings,
 };
 use flatcraft_core::geometry::{Cap, CutPath};
@@ -255,7 +255,13 @@ pub(crate) fn dropped_short_warning(n: usize) -> String {
 /// rounding to plotter steps left
 /// ([`rounding_warnings`]). The job build and the offset series both use
 /// it.
-pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -> Vec<String> {
+/// `earlier`: only earlier cuts leave no room for the alignment cut.
+pub(crate) fn plan_warnings(
+    plan: &CutPlan,
+    per_object: bool,
+    at_origin: bool,
+    earlier: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if plan.dropped_short > 0 {
         out.push(dropped_short_warning(plan.dropped_short));
@@ -274,7 +280,11 @@ pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -
         out.push(freed_early_warning(plan.freed_early));
     }
     if plan.alignment == Alignment::NoRoom {
-        out.push(NO_ROOM_TO_ALIGN.to_string());
+        let why = match earlier {
+            true => NO_ROOM_BESIDE_EARLIER,
+            false => NO_ROOM_TO_ALIGN,
+        };
+        out.push(why.to_string());
     }
     out.extend(rounding_warnings(&plan.rounding));
     out
@@ -283,6 +293,10 @@ pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -
 /// The note when no free spot was found for the alignment cut. The blade
 /// then turns at the first shape, as in every job before 0.4.0.
 pub const NO_ROOM_TO_ALIGN: &str = "No free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit of free space beside it helps.";
+
+/// [`NO_ROOM_TO_ALIGN`] when there would be a spot without the earlier cuts on
+/// the sheet.
+pub const NO_ROOM_BESIDE_EARLIER: &str = "The earlier cuts on this sheet leave no free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit more distance to them helps.";
 
 /// The warning that `n` holes or inner pieces of a visible outline are cut
 /// after their piece comes free: without a mat the sheet only feeds
@@ -678,6 +692,8 @@ pub struct JobObject {
     /// not edited before it is converted to paths, so the hints do not
     /// offer Edit shapes.
     pub basic_shape: bool,
+    /// Whether it follows a file on disk, so it can be read again from there.
+    pub linked: bool,
     /// The line, width and hosts of a bridge
     /// ([`flatcraft_core::document::Object::bridge`]); `None` for any
     /// other object.
@@ -785,6 +801,7 @@ impl PartialEq for JobObject {
             && self.text == other.text
             && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
+            && self.linked == other.linked
             && self.bridge == other.bridge
             && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
     }
@@ -839,6 +856,9 @@ pub struct JobInput {
     /// its step. A flipped input is never the document's: its geometry
     /// never goes into the document's cache.
     pub cut_mirror: Option<flatcraft_core::document::Mirror>,
+    /// The flip of a cut that mirrors each group in place, for the check of
+    /// pairs, whether this input is flipped already or is still the design.
+    pub in_place: Option<InPlace>,
     /// The lines of the document that no step cuts
     /// ([`report::cut_nowhere_issues`]), read from the whole document
     /// even for the input of one step, as every step counts.
@@ -864,6 +884,20 @@ pub struct JobInput {
     pub placing_offset_mm: Option<f64>,
     /// The whole job is larger than the roll, so no part of it is built.
     pub too_large: Option<Oversize>,
+    /// How the design lies to the earlier cuts on its sheets. Only the
+    /// report reads it, and only who asks for one fills it in.
+    pub earlier: Option<crate::earlier::around::Found>,
+    /// Where the alignment cut may not go because of earlier cuts
+    /// ([`JobInput::keeping_off`]).
+    pub no_go: crate::earlier::around::NoGo,
+}
+
+/// The flip of a cut that mirrors each group in place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InPlace {
+    pub flip: Arc<crate::mirror::CutFlip>,
+    /// The objects of the input are flipped already.
+    pub done: bool,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1358,6 +1392,7 @@ impl JobInput {
                 text: o.text.is_some(),
                 handwriting: o.handwriting.is_some(),
                 basic_shape: o.basic_shape.is_some(),
+                linked: o.link.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
                 line_styles: crate::line_styles::resolve(o),
                 original: families.original(o.id).unwrap_or(o.id),
@@ -1455,8 +1490,9 @@ impl JobInput {
         let plotter = session.plotter_of_step(step, &to.plotter, to.machine_id());
         Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
-            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session))
+            .to_be_mirrored(doc, crate::mirror::MirrorFacts::from_session(doc, session))
             .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+            .keeping_off(&crate::earlier::around::Around::of(session, st).no_go())
             .in_job_on(&session.plotter_of_job(doc, &to.plotter, to.machine_id())))
     }
 
@@ -1503,6 +1539,7 @@ impl JobInput {
         Ok(Self::for_step(doc, step, plotter, &material)
             .with_seed(Some(whole))
             .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+            .keeping_off(&crate::earlier::around::Around::of(session, st).no_go())
             .for_cut(doc, &facts, &placing, gap))
     }
 
@@ -1639,6 +1676,15 @@ impl JobInput {
         self
     }
 
+    /// The input whose alignment cut keeps off earlier cuts. Nothing changes
+    /// for a step that gets none.
+    pub fn keeping_off(mut self, no_go: &crate::earlier::around::NoGo) -> Self {
+        if self.steers_a_blade() {
+            self.no_go = no_go.clone();
+        }
+        self
+    }
+
     /// Whether FlatCraft steers the blade of this input's step itself.
     pub fn steers_a_blade(&self) -> bool {
         !self.pen()
@@ -1669,6 +1715,7 @@ impl JobInput {
             cut: CutSeed::new(self.cut.seed.clone().or_else(|| self.seed_geometry())),
             mirror: self.mirror.clone(),
             cut_mirror: self.cut_mirror,
+            in_place: self.in_place.clone(),
             cut_nowhere: Vec::new(),
             roll_end_mm: self.roll_end_mm,
             end: self.end,
@@ -1676,6 +1723,8 @@ impl JobInput {
             start: self.start,
             placing_offset_mm: self.placing_offset_mm,
             too_large: self.too_large.clone(),
+            earlier: None,
+            no_go: Default::default(),
         }
     }
 
@@ -1731,6 +1780,7 @@ impl JobInput {
             cut: CutSeed::default(),
             mirror,
             cut_mirror: None,
+            in_place: None,
             cut_nowhere,
             roll_end_mm,
             end,
@@ -1738,6 +1788,8 @@ impl JobInput {
             start: None,
             placing_offset_mm: None,
             too_large: None,
+            earlier: None,
+            no_go: Default::default(),
         }
     }
 
@@ -1756,6 +1808,32 @@ impl JobInput {
             _ => None,
         };
         self
+    }
+
+    /// [`Self::with_mirror`] for the input of the whole design `doc`, which
+    /// stays as it is: only its check of pairs looks at the cut.
+    pub fn to_be_mirrored(mut self, doc: &Document, facts: crate::mirror::MirrorFacts) -> Self {
+        if facts.choice == Some(Mirror::EachGroup) {
+            let flip = crate::mirror::cut_flip(doc, &facts, self.knife());
+            self.in_place = flip.map(|f| InPlace {
+                flip: Arc::new(f),
+                done: false,
+            });
+        }
+        self.with_mirror(facts)
+    }
+
+    /// The other side of a cut that mirrors each group in place: the cut for
+    /// the design, and the design for the cut.
+    pub(crate) fn turned_in_place(&self, flip: &crate::mirror::CutFlip) -> Self {
+        let mut other = self.clone();
+        for o in &mut other.objects {
+            if let Some(x) = flip.axes.get(&o.id) {
+                crate::mirror::reflect(&mut o.transform, *x);
+            }
+        }
+        other.cut = CutSeed::new(self.seed_geometry());
+        other
     }
 
     /// The input as the cut flips it ([`crate::mirror::cut_flip`]): every
@@ -1780,6 +1858,11 @@ impl JobInput {
         if any {
             self.cut = CutSeed::new(self.seed_geometry());
         }
+        let in_place = any && flip.mirror == Mirror::EachGroup;
+        self.in_place = in_place.then(|| InPlace {
+            flip: Arc::new(flip.clone()),
+            done: true,
+        });
         self.sheet = self.sheet.flipped(flip);
         self
     }
@@ -1798,6 +1881,11 @@ impl JobInput {
         }
         for f in &mut self.auto_frames {
             *f = *f + start.by;
+        }
+        if let Some(p) = &mut self.in_place {
+            for x in Arc::make_mut(&mut p.flip).axes.values_mut() {
+                *x += start.by.x;
+            }
         }
         self.sheet = self.sheet.moved(start.by);
         // The length of the roll is in the start.
@@ -1914,7 +2002,13 @@ impl JobResult {
     pub fn is_quiet(&self, index: usize) -> bool {
         self.warnings
             .get(index)
-            .is_some_and(|w| w == NO_ROOM_TO_ALIGN)
+            .is_some_and(|w| w == NO_ROOM_TO_ALIGN || w == NO_ROOM_BESIDE_EARLIER)
+    }
+
+    /// Whether only the earlier cuts on the sheet leave no room for the
+    /// alignment cut.
+    pub fn earlier_cuts_in_the_way(&self) -> bool {
+        self.warnings.iter().any(|w| w == NO_ROOM_BESIDE_EARLIER)
     }
 
     /// The warnings that are real problems, not the person's own choices and
@@ -1931,7 +2025,7 @@ impl JobResult {
 
 /// Why a job could not be built, for a caller that needs to tell "nothing
 /// to cut" from a real refusal without reading the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BuildFailure {
     pub error: CommandError,
     /// No visible object has cut paths.
@@ -1979,12 +2073,7 @@ pub(crate) fn pipeline_settings(
         material,
         ..
     } = input;
-    // A pen draws each line once, whatever the passes say.
-    let passes = if input.pen() {
-        1
-    } else {
-        job.primary().passes.unwrap_or(material.passes)
-    };
+    let (_, _, passes) = crate::materials::values_of_cut(job.primary(), material);
     let [lo, hi] = plotter.passes_range;
     if !input.pen() && (passes < lo.max(1) || passes > hi) {
         let from = if job.primary().passes.is_some() {
@@ -2134,9 +2223,10 @@ pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
         material,
         ..
     } = input;
+    let (speed, force, _) = crate::materials::values_of_cut(job.primary(), material);
     CutSettings {
-        speed: job.primary().speed.unwrap_or(material.speed),
-        force: job.primary().force.unwrap_or(material.force),
+        speed,
+        force,
         track_enhancing: material.track_enhancing
             && crate::materials::steady_feed_why(plotter).is_none(),
     }
@@ -2345,6 +2435,11 @@ pub(crate) fn build_planned_with(
             ));
             continue;
         }
+        if let Some(whole) = cut.whole.get(&o.id) {
+            // The issue says the same.
+            covered_warnings.push(warnings.len());
+            warnings.push(cutgeom::whole_warning(&o.name, whole.lines));
+        }
         if cut.merged_into.contains_key(&o.id) {
             // Welded into the merged outline of the group's backmost
             // object, which holds the pieces and says what was left out.
@@ -2495,15 +2590,27 @@ pub(crate) fn build_planned_with(
                 warnings: warnings.clone(),
             }
         }
-        other @ PlanError::InvalidSettings { .. } => {
+        other @ (PlanError::InvalidSettings { .. } | PlanError::Stopped) => {
             CommandError::Refused(other.to_string()).into()
         }
     })?;
+    // Rare, so it may take a second plan to say why.
+    let earlier =
+        cut_plan.alignment == Alignment::NoRoom && input.no_go.takes_room(job.primary().id) && {
+            let mut without = input.clone();
+            without.no_go = Default::default();
+            pipeline.other_steps = sheet::others(&without, area, true).into();
+            plan_with_regions(&placed, &pipeline, &regions)
+                .is_ok_and(|p| p.alignment == Alignment::Cut)
+        };
     warnings.extend(plan_warnings(
         &cut_plan,
         job.primary().weed.per_object,
         input.start.is_some(),
+        earlier,
     ));
+
+    issues.extend(report::crossing_in_the_cut(input));
 
     let settings = cut_settings(input);
     // A pen gets no knife compensation from the plotter either: `FC0`.
@@ -2589,6 +2696,24 @@ fn room_of_cuts(input: &JobInput, start: &Start) -> kurbo::Rect {
         crate::start::Edge::Bottom => r.y1 -= y,
     }
     r
+}
+
+impl JobInput {
+    /// The paths this input cuts where they lie, before anything is planned.
+    pub(crate) fn placed_cuts(&self) -> Vec<PlacedPath> {
+        let cut = self.cut_geometry();
+        let mut placed = Vec::new();
+        for o in &self.objects {
+            let is_cut = o.visible && o.cut_enabled && !o.cut_alone && o.overflow_of.is_none();
+            if is_cut && !crate::bridge::is_bridge(o) {
+                place_pieces(o.id, cut.pieces(o.id), &mut placed);
+            }
+        }
+        if let Some(start) = &self.start {
+            hold_inside(&mut placed, room_of_cuts(self, start));
+        }
+        placed
+    }
 }
 
 /// Pulls the points of straight lines that lie outside `room` by up to
@@ -2825,6 +2950,32 @@ pub fn nothing_cut_reason(
     }
 }
 
+/// The objects of `ids`, the members of the groups in `ids`, and every
+/// object joined to one of them by an outline link, followed until none is
+/// added.
+pub(crate) fn with_linked(doc: &Document, ids: &BTreeSet<ObjectId>) -> BTreeSet<ObjectId> {
+    let wanted: Vec<ObjectId> = ids.iter().copied().collect();
+    let mut keep: BTreeSet<ObjectId> = doc.tree().expand(&wanted).into_iter().collect();
+    let mut todo: Vec<ObjectId> = keep.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        let Some(o) = doc.get(id) else {
+            continue;
+        };
+        let mut partners = crate::offset::links::outlines_of(doc, id);
+        partners.extend(
+            crate::offset::links::sources_of(doc, o)
+                .iter()
+                .map(|s| s.id),
+        );
+        for p in partners {
+            if keep.insert(p) {
+                todo.push(p);
+            }
+        }
+    }
+    keep
+}
+
 /// Narrows `doc` to a one-off send of `ids` (Send selected only): keeps
 /// the objects in `ids`, the members of the groups in `ids`, and every
 /// object joined to a kept one by an outline link (the linked outlines of
@@ -2846,28 +2997,9 @@ pub fn restrict(
     knife: crate::cutgeom::Knife,
     seed: Option<Arc<CutGeometry>>,
 ) -> Result<Vec<ObjectId>, CommandError> {
-    let tree = doc.tree();
-    let wanted: Vec<ObjectId> = ids.iter().copied().collect();
-    let mut keep: BTreeSet<ObjectId> = tree.expand(&wanted).into_iter().collect();
+    let mut keep = with_linked(doc, ids);
     if keep.is_empty() {
         return Err(CommandError::Refused(NOT_IN_DOCUMENT.into()));
-    }
-    let mut todo: Vec<ObjectId> = keep.iter().copied().collect();
-    while let Some(id) = todo.pop() {
-        let Some(o) = doc.get(id) else {
-            continue;
-        };
-        let mut partners = crate::offset::links::outlines_of(doc, id);
-        partners.extend(
-            crate::offset::links::sources_of(doc, o)
-                .iter()
-                .map(|s| s.id),
-        );
-        for p in partners {
-            if keep.insert(p) {
-                todo.push(p);
-            }
-        }
     }
     // The bridges that hold a kept object in the whole job come along:
     // they cut nothing themselves, but keep its cut as it is there. What
@@ -3156,11 +3288,11 @@ mod tests {
             kurbo::Point::ZERO,
         );
         let mut p = plan(&input, &s).unwrap();
-        assert!(plan_warnings(&p, false, false).is_empty());
+        assert!(plan_warnings(&p, false, false, false).is_empty());
         p.rounding.kept_left = 1;
         p.rounding.pushes_kept = 2;
         p.dropped_short = 1;
-        let w = plan_warnings(&p, false, false);
+        let w = plan_warnings(&p, false, false, false);
         assert_eq!(w.len(), 3, "{w:?}");
         assert_eq!(w[0], dropped_short_warning(1));
         assert!(

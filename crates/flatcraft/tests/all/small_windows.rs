@@ -680,7 +680,7 @@ fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
             .center();
         h.hover_at(at);
         let start = std::time::Instant::now();
-        while h.query_by_label_contains(BarGroup::Show.card()).is_none() {
+        while h.query_by_label_contains(&BarGroup::Show.card()).is_none() {
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(10),
                 "{width}: the Show card did not show"

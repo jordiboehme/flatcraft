@@ -11,7 +11,7 @@ use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest, Preset, TestPattern};
 use flatcraft_device::{PlotterProfile, Protocol};
 use flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
-use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM};
+use flatcraft_engine::patterns::{self, Corners, OPEN_HEIGHT_MM, corners};
 use serde_json::{Value, json};
 
 use super::super::calc::{self, Number};
@@ -34,7 +34,7 @@ pub const TITLE: &str = "Test pattern";
 pub const NAME: &str = "Test pattern section";
 
 /// The section's hover card.
-pub const SECTION_CARD: &str = "The tests this pattern holds and the piece of material it needs. Switch tests on or off; the numbers stay the same, so the guide still matches. Drag the side handles on the canvas, or type a width or a height, to fit a leftover piece.";
+pub const SECTION_CARD: &str = "The tests this pattern holds and the piece of material it needs.\nSwitch tests on or off; the numbers stay the same, so the guide still matches. Drag the side handles on the canvas, or type a width or a height, to fit a leftover piece.";
 
 /// Why the ladder's fields are dimmed while its switch is off.
 pub const LADDER_OFF: &str =
@@ -44,11 +44,11 @@ pub const LADDER_OFF: &str =
 pub const LAST_TEST: &str = flatcraft_engine::commands::object::NO_TESTS_LEFT;
 
 /// The card of the Presets row.
-pub const PRESETS_CARD: &str = "Ready-made sets of tests. The set that matches the switches below is marked; switch a single test on or off and none is, until the switches match a set again.";
+pub const PRESETS_CARD: &str = "Ready-made sets of tests. The set that matches the switches below is marked.\nSwitch a single test on or off and none is, until the switches match a set again.";
 
 /// The cards of the Width and Height rows, before the smallest value.
-pub const WIDTH_CARD: &str = "How wide the pattern is, its border included. Type the width of your piece: the tests rearrange to use the least material, and the height follows.";
-pub const HEIGHT_CARD: &str = "How tall the pattern is, its border included. Type the height of your piece: the tests rearrange into the narrowest pattern that fits, and the width follows.";
+pub const WIDTH_CARD: &str = "How wide the pattern is, its border included.\nType the width of your piece: the tests rearrange to use the least material, and the height follows.";
+pub const HEIGHT_CARD: &str = "How tall the pattern is, its border included.\nType the height of your piece: the tests rearrange into the narrowest pattern that fits, and the width follows.";
 
 /// The cards of the force ladder's rows.
 pub const START_FORCE_CARD: &str =
@@ -56,7 +56,7 @@ pub const START_FORCE_CARD: &str =
 pub const STEP_CARD: &str =
     "How much harder each square is cut than the one before it, from 1 to 10.";
 pub const SQUARES_CARD: &str = "How many squares the ladder has, from 2 to 7. The hardest one must stay inside your plotter's force range.";
-pub const FORCES_CARD: &str = "The force each square is cut at, from the first to the last. Peel them one by one and pick the lowest force that cut cleanly. FlatCraft does not pick for you.";
+pub const FORCES_CARD: &str = "The force each square is cut at, from the first to the last.\nPeel them one by one and pick the lowest force that cut cleanly. FlatCraft does not pick for you.";
 
 /// The labels of the section's rows (the switches carry their own).
 const LABELS: [&str; 7] = [
@@ -90,28 +90,28 @@ pub fn ladder_hpgl_line(p: &PlotterProfile) -> &'static str {
 pub fn test_card(t: PatternTest) -> &'static str {
     match t {
         PatternTest::Peel => {
-            "Two 20 mm squares, one with a triangle inside, one with a circle. Shows if the blade cuts through the material but not the backing. Use it before every job with a new material or blade."
+            "Shows if the blade cuts through the material but not the backing. Use it before every job with a new material or blade.\nIt is two 20 mm squares, one with a triangle inside, one with a circle."
         }
         PatternTest::Offset => {
-            "A square, a circle and a star. Rounded corners or little horns mean the blade offset is off; a gap where a cut ends means more overcut. Use it with a new blade or after you changed the blade offset."
+            "A square, a circle and a star. Shows if the corners are sharp and the cuts close.\nRounded corners, little horns or a small circle whose start and end do not meet mean the blade offset is off; a gap where a cut ends means more overcut. Use it with a new blade or after you changed the offset."
         }
         PatternTest::Details => {
-            "Slits, bars, tiny islands and small letters. Shows the smallest detail your blade and material survive. Use it before a design with fine text or thin lines."
+            "Slits, bars, tiny islands and small letters. Shows the smallest detail your blade and material survive.\nUse it before a design with fine text or thin lines."
         }
         PatternTest::Mirror => {
-            "An F that should read normally. Shows at once if the cut comes out mirrored or turned. Use it with a new plotter or after you changed the mirror settings."
+            "An F that should read normally. Shows at once if the cut comes out mirrored or turned.\nUse it with a new plotter or after you changed the mirror settings."
         }
         PatternTest::RulerX => {
-            "A 100 mm ruler across the mat, the way the blade holder moves. Measure it to check the plotter's scale x. Use it with a new plotter or when parts come out the wrong size."
+            "A 100 mm ruler across the mat, the way the blade holder moves. Measure it to check the plotter's scale x.\nUse it with a new plotter or when parts come out the wrong size."
         }
         PatternTest::RulerY => {
-            "A 100 mm ruler in the direction the mat moves. Measure it to check scale y. It is 100 mm tall, so leave it off on short pieces unless sizes along the feed look wrong."
+            "A 100 mm ruler in the direction the mat moves. Measure it to check scale y.\nIt is 100 mm tall, so leave it off on short pieces unless sizes along the feed look wrong."
         }
         PatternTest::Tips => {
-            "V tips from 15 to 170 degrees. Shows if points tear, drag or come out blunt. Use it before designs with sharp corners, like stars or lettering."
+            "V tips from 15 to 170 degrees. Shows if points tear, drag or come out blunt.\nUse it before designs with sharp corners, like stars or lettering."
         }
         PatternTest::OvercutPair => {
-            "Two 25 mm squares: the left one is cut without overcut, the right one with your material's overcut. Overcut means the blade cuts a little past the start, so the cut closes. Use it when pieces hang on at one corner."
+            "Two 25 mm squares: the left one is cut without overcut, the right one with your material's overcut.\nOvercut means the blade cuts a little past the start, so the cut closes. Use it when pieces hang on at one corner."
         }
         PatternTest::Circles => {
             "Circles from 1 to 50 mm across. Shows the smallest round hole you can cut. Use it before designs with small dots or holes."
@@ -125,14 +125,22 @@ pub fn test_card(t: PatternTest) -> &'static str {
     }
 }
 
+/// The card of "Offset and closure" on a plotter that corrects the corners
+/// itself.
+pub const OFFSET_FIRMWARE: &str = "A square, a circle and a star. Shows if the corners are sharp and the cuts close.\nRounded corners, little horns or a small circle that does not close: change the FC value in the preset, because your plotter corrects the corners itself. A gap where a cut ends means more overcut.";
+/// The same with Knife compensation off.
+pub const OFFSET_NOBODY: &str = "A square, a circle and a star. Shows if the corners are sharp and the cuts close.\nRounded corners, little horns or a small circle that does not close: pick another Knife compensation in the preset (who corrects the corners, FlatCraft or the plotter). FlatCraft does not steer the blade here. A gap where a cut ends means more overcut.";
+/// The same for an export.
+pub const OFFSET_OTHER_APP: &str = "A square, a circle and a star. Shows if the corners are sharp and the cuts close.\nThe app of your cutter steers the blade, so the blade offset in FlatCraft changes nothing.";
+
 /// The hover card of the preset `p`.
 pub fn preset_card(p: Preset) -> &'static str {
     match p {
         Preset::PeelTest => {
-            "Only the peel test: two squares that tell you if the blade cuts through but not the backing. The smallest test, for a scrap or the corner of your sheet. Small but mighty, like Yoda."
+            "Only the peel test: two squares that tell you if the blade cuts through but not the backing.\nThe smallest test, for a scrap or the corner of your sheet. Small but mighty, like Yoda."
         }
         Preset::QuickCheck => {
-            "The usual check before a job: peel test, offset and closure, small details, the F, the ruler across and the sharp tips. Like a sound check before the gig."
+            "The usual check before a job, like a sound check before the gig.\nIt has the peel test, offset and closure, small details, the F, the ruler across and the sharp tips."
         }
         Preset::Everything => {
             "Every test, for a new machine or a new blade. It takes the most material, so use it once and keep the results."
@@ -174,10 +182,19 @@ pub fn switch_card(t: PatternTest, plotter: Option<&PlotterProfile>) -> Cow<'sta
         Some(p) if matches!(p.protocol, Protocol::Hpgl { .. }) => Some(ladder_hpgl_line(p)),
         _ => None,
     };
+    if t == PatternTest::Offset {
+        return Cow::Borrowed(match plotter.map(corners) {
+            None | Some(Corners::FlatCraft) => test_card(t),
+            Some(Corners::Plotter) => OFFSET_FIRMWARE,
+            Some(Corners::Nobody) => OFFSET_NOBODY,
+            Some(Corners::OtherApp) => OFFSET_OTHER_APP,
+        });
+    }
     match line {
-        Some(line) if t == PatternTest::ForceLadder => {
-            Cow::Owned(format!("{} {line}", test_card(t)))
-        }
+        Some(line) if t == PatternTest::ForceLadder => Cow::Owned(crate::ui::groups::with_note(
+            test_card(t),
+            &format!(" {line}"),
+        )),
         _ => Cow::Borrowed(test_card(t)),
     }
 }
@@ -247,16 +264,22 @@ fn body(
     }
 
     let f = patterns::frontier(&tp.tests, &tp.ladder);
-    let width_card = format!(
-        "{WIDTH_CARD} The narrowest it can be is {} mm: the widest test that is on, plus the border. {}",
-        smallest(f.min_width()),
-        calc::hint(Kind::Length)
+    let width_card = crate::ui::groups::with_note(
+        WIDTH_CARD,
+        &format!(
+            " The narrowest it can be is {} mm: the widest test that is on, plus the border.",
+            smallest(f.min_width())
+        ),
     );
-    let height_card = format!(
-        "{HEIGHT_CARD} The lowest it can be is {} mm: all its tests in one row, plus the border. {}",
-        smallest(f.min_height()),
-        calc::hint(Kind::Length)
+    let width_card = calc::with_hint(&width_card, Kind::Length);
+    let height_card = crate::ui::groups::with_note(
+        HEIGHT_CARD,
+        &format!(
+            " The lowest it can be is {} mm: all its tests in one row, plus the border.",
+            smallest(f.min_height())
+        ),
     );
+    let height_card = calc::with_hint(&height_card, Kind::Length);
     if let Some(v) = mm_row(ui, "Width", &width_card, (key, "width"), w) {
         actions.push(set(json!({ "width_mm": v })));
     }
@@ -388,6 +411,7 @@ mod tests {
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
         let jinka = profiles.plotter("jinka-xl-pro-721").unwrap();
         let card = switch_card(PatternTest::ForceLadder, Some(&jinka));
+        let card = crate::ui::groups::full(&card);
         assert!(card.ends_with(LADDER_HPGL_USB_LINE), "{card}");
         assert!(!card.contains("file"), "{card}");
         assert!(!LADDER_HPGL_USB_LINE.contains('\u{2014}'));
@@ -400,6 +424,7 @@ mod tests {
         let hpgl = profiles.plotter("file-output-hpgl").unwrap();
         let knife = profiles.plotter("silhouette-cameo-2").unwrap();
         let card = switch_card(PatternTest::ForceLadder, Some(&hpgl));
+        let card = crate::ui::groups::full(&card);
         assert!(card.ends_with(LADDER_HPGL_LINE), "{card}");
         assert!(!card.contains(LADDER_EXPORT_LINE), "{card}");
         assert_eq!(

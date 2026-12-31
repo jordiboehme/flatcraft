@@ -26,6 +26,7 @@
 //! the fill boolean too; for their simple outlines this only normalises
 //! direction and start point.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -42,6 +43,8 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, Vec
 
 use crate::job::{JobInput, JobObject};
 use crate::line_styles::RingStyles;
+use crate::recent::Recent;
+use crate::shape_pack::Outline;
 use flatcraft_core::document::Document;
 use flatcraft_core::line_style::LineStyle;
 
@@ -102,6 +105,7 @@ mod bridges;
 pub(crate) mod cross;
 pub mod dashes;
 pub(crate) mod hairs;
+mod strokes;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
 
@@ -254,7 +258,10 @@ pub(crate) struct Solo {
 impl Solo {
     fn cut(o: &JobObject, tol: f64, min_width_mm: f64) -> Self {
         #[cfg(test)]
-        tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+        {
+            tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+            crate::report::tests::slow_step("cut");
+        }
         if let Some(b) = &o.bridge {
             // A bridge cuts nothing of its own: it changes the cuts of the
             // shapes under it (`bridges::apply`). Its box is its band's.
@@ -352,6 +359,9 @@ pub struct CutGeometry {
     /// dash (those keep their own style, so they are told from None
     /// lines). Drawn faint and dotted, never cut or exported.
     pub uncut: BTreeMap<ObjectId, Arc<Vec<StyledLine>>>,
+    /// The objects with a dashed line that has too many dashes, so it is cut
+    /// whole.
+    pub whole: BTreeMap<ObjectId, dashes::Whole>,
     /// The final pieces of each object in a cross-object mode whose own
     /// style is not Cut, as its styled lines ([`dashes::take_wholes`]):
     /// they depend on the other objects, so the dash layer lays them out
@@ -589,6 +599,7 @@ impl CutGeometry {
                 })
                 .collect(),
             uncut: self.uncut.iter().map(|(id, l)| (*id, lines(l))).collect(),
+            whole: self.whole.clone(),
             wholes: self.wholes.iter().map(|(id, l)| (*id, lines(l))).collect(),
             solo: solo.collect(),
             order: self.order.clone(),
@@ -715,6 +726,8 @@ fn union_of(
             .extend(p.seen_shapes.iter().map(|(k, v)| (*k, v.clone())));
         out.uncut
             .extend(p.uncut.iter().map(|(k, v)| (*k, v.clone())));
+        out.whole
+            .extend(p.whole.iter().map(|(k, v)| (*k, v.clone())));
         out.solo.extend(p.solo.iter().map(|(k, v)| (*k, v.clone())));
         out.cross |= p.cross;
         out.bridged |= p.bridged;
@@ -732,6 +745,9 @@ fn union_of(
         if facts.slivers > 0 {
             out.warnings
                 .push(sliver_warning(&o.name, facts, min_width_mm));
+        }
+        if let Some(whole) = out.whole.get(&o.id) {
+            out.warnings.push(whole_warning(&o.name, whole.lines));
         }
     }
     out.parts = parts;
@@ -792,6 +808,9 @@ fn one_step_cut_geometry(
             out.warnings
                 .push(sliver_warning(&o.name, facts, min_width_mm));
         }
+        if let Some(whole) = out.whole.get(&o.id) {
+            out.warnings.push(whole_warning(&o.name, whole.lines));
+        }
     }
     Some(Arc::new(out))
 }
@@ -816,6 +835,19 @@ pub(crate) fn merged_seed(
         out.solo.entry(*id).or_insert_with(|| solo.clone());
     }
     Arc::new(out)
+}
+
+/// The warning about the `lines` of the object `name` that have too many
+/// dashes and are cut whole.
+pub fn whole_warning(name: &str, lines: usize) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match lines {
+        1 => format!("'{name}' has far too many dashes, so it is cut as a whole line."),
+        n => format!("'{name}' has {n} lines with far too many dashes, so they are cut whole."),
+    }
 }
 
 /// The warning about the filled slivers in the `facts` of the object `name`,
@@ -960,7 +992,7 @@ fn split_styled(
 /// when `closed` says so or when its ends meet.
 fn flat_line(part: &BezPath, closed: bool, tolerance: f64) -> BezPath {
     let mut points: Vec<Point> = Vec::new();
-    kurbo::flatten(part.iter(), tolerance, |el| match el {
+    flatcraft_path::flatten::lines(part.iter(), tolerance, |el| match el {
         PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
         // `flatten` only emits moves, lines and closes.
         _ => {}
@@ -1031,6 +1063,7 @@ fn object_pieces_clipped(
                     tolerance_mm: tol,
                     min_width_mm,
                 },
+                false,
             );
             (pieces, facts, bounds, false)
         }
@@ -1150,26 +1183,7 @@ fn cut_bounds_in(
     }
     let mut centred = object.transform;
     centred.center_mm = Point::ORIGIN;
-    let t = &centred;
-    let key = BoundsMemoKey {
-        geometry: Arc::as_ptr(&object.geometry) as usize,
-        numbers: [
-            t.scale_x,
-            t.scale_y,
-            t.rotation_deg,
-            object.local_bounds.x0,
-            object.local_bounds.y0,
-            object.local_bounds.x1,
-            object.local_bounds.y1,
-            auto_threshold_mm(&object.cut, knife.min_width_mm),
-            knife.min_width_mm,
-            knife.tolerance_mm,
-        ]
-        .map(f64::to_bits),
-        mirror: t.mirror,
-        mode: object.cut.mode as u8,
-        strokes: object.cut.strokes as u8,
-    };
+    let key = BoundsMemoKey::of(object, knife);
     let found = memo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1177,8 +1191,11 @@ fn cut_bounds_in(
     let at_origin = match found {
         Some(b) => b,
         None => {
+            #[cfg(feature = "build-counters")]
+            BOXES_MEASURED.with(|n| n.set(n.get() + 1));
             let affine = centred.affine(object.local_bounds);
-            let b = cut_bounds_of(&object.geometry, &object.cut, affine, knife);
+            let styled = crate::line_styles::has_any(object);
+            let b = cut_bounds_of(&object.geometry, &object.cut, affine, knife, styled);
             memo.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .put(key, &object.geometry, b);
@@ -1215,7 +1232,16 @@ fn loose_box(geometry: &[CutPath], transform: &Transform, local_bounds: Rect) ->
     let mut drawn: Option<Rect> = None;
     let mut widest = 0.0_f64;
     for p in geometry.iter() {
-        let b = p.path.bounding_box();
+        // A lone `M x y Z` is in no segment and may still show as a dot, also
+        // in the middle of a path. Without any segment kurbo says 0,0.
+        let line = flatcraft_core::geometry::has_segments(&p.path).then(|| p.path.bounding_box());
+        let dots = p.path.elements().windows(2).filter_map(|two| match two {
+            [PathEl::MoveTo(p), PathEl::ClosePath] => Some(Rect::from_points(*p, *p)),
+            _ => None,
+        });
+        let Some(b) = line.into_iter().chain(dots).reduce(|a, b| a.union(b)) else {
+            continue;
+        };
         drawn = Some(drawn.map_or(b, |d| d.union(b)));
         if let Some(s) = p.paint.stroke {
             // How far past the path a corner of the stroke reaches, in
@@ -1244,115 +1270,336 @@ fn loose_box(geometry: &[CutPath], transform: &Transform, local_bounds: Rect) ->
     Some(b.inflate(grow, grow))
 }
 
-/// What a box of [`cut_bounds`] depends on, but the position.
+/// What a box of [`cut_bounds`] and the outline ([`cut_outline`]) depend on, but the position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct BoundsMemoKey {
+pub(crate) struct BoundsMemoKey {
     geometry: usize,
     numbers: [u64; 10],
     mirror: bool,
     mode: u8,
     strokes: u8,
+    /// It has a line style other than cut.
+    styled: bool,
+}
+
+impl BoundsMemoKey {
+    pub(crate) fn of(object: &Object, knife: Knife) -> Self {
+        let t = &object.transform;
+        Self {
+            geometry: Arc::as_ptr(&object.geometry) as usize,
+            numbers: [
+                t.scale_x,
+                t.scale_y,
+                t.rotation_deg,
+                object.local_bounds.x0,
+                object.local_bounds.y0,
+                object.local_bounds.x1,
+                object.local_bounds.y1,
+                auto_threshold_mm(&object.cut, knife.min_width_mm),
+                knife.min_width_mm,
+                knife.tolerance_mm,
+            ]
+            .map(f64::to_bits),
+            mirror: t.mirror,
+            mode: object.cut.mode as u8,
+            strokes: object.cut.strokes as u8,
+            styled: crate::line_styles::has_any(object),
+        }
+    }
 }
 
 /// The boxes [`cut_bounds`] worked out, the most recently used ones. Each
 /// holds its geometry weakly: it never keeps a closed document's shapes
 /// alive, and a box whose geometry is gone (or whose address now belongs
 /// to other geometry) is never used. At most [`BOUNDS_MEMO_SIZE`] boxes.
-#[derive(Debug, Default)]
-struct BoundsMemo {
-    entries: std::collections::HashMap<BoundsMemoKey, MemoEntry>,
-    clock: u64,
-}
-
 #[derive(Debug)]
-struct MemoEntry {
-    geometry: std::sync::Weak<Vec<CutPath>>,
-    bounds: Option<Rect>,
-    used: u64,
+struct BoundsMemo(Recent<BoundsMemoKey, (std::sync::Weak<Vec<CutPath>>, Option<Rect>)>);
+
+impl Default for BoundsMemo {
+    fn default() -> Self {
+        Self(Recent::new(BOUNDS_MEMO_SIZE, usize::MAX))
+    }
 }
 
 impl BoundsMemo {
     fn get(&mut self, key: &BoundsMemoKey, geometry: &Arc<Vec<CutPath>>) -> Option<Option<Rect>> {
-        self.clock += 1;
-        let clock = self.clock;
-        let e = self.entries.get_mut(key)?;
-        if !e
-            .geometry
-            .upgrade()
-            .is_some_and(|g| Arc::ptr_eq(&g, geometry))
-        {
-            self.entries.remove(key);
-            return None;
-        }
-        e.used = clock;
-        Some(e.bounds)
+        let (of, bounds) = self.0.get(key)?;
+        let same = std::ptr::eq(of.as_ptr(), Arc::as_ptr(geometry));
+        same.then_some(*bounds)
     }
 
     fn put(&mut self, key: BoundsMemoKey, geometry: &Arc<Vec<CutPath>>, bounds: Option<Rect>) {
-        if self.entries.len() >= BOUNDS_MEMO_SIZE {
-            self.entries.retain(|_, e| e.geometry.strong_count() > 0);
-        }
-        while self.entries.len() >= BOUNDS_MEMO_SIZE {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.used)
-                .map(|(k, _)| *k)
-            else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-        self.clock += 1;
-        self.entries.insert(
-            key,
-            MemoEntry {
-                geometry: Arc::downgrade(geometry),
-                bounds,
-                used: self.clock,
-            },
-        );
+        let alive = |(of, _): &(std::sync::Weak<_>, _)| of.strong_count() > 0;
+        let entry = (Arc::downgrade(geometry), bounds);
+        self.0.put(key, entry, 0, alive);
     }
+}
+
+#[cfg(feature = "build-counters")]
+thread_local! {
+    static BOXES_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many boxes [`cut_bounds`] really measured on this thread. Test
+/// instrumentation: only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn boxes_measured_here() -> usize {
+    BOXES_MEASURED.with(std::cell::Cell::get)
 }
 
 /// The memo of [`cut_bounds`], for every session of the process.
 static BOUNDS_MEMO: std::sync::OnceLock<std::sync::Mutex<BoundsMemo>> = std::sync::OnceLock::new();
 
-/// At most this many boxes are kept; the least recently used goes first.
-const BOUNDS_MEMO_SIZE: usize = 256;
+/// At most this many boxes are kept; the least recently used go first. More
+/// than a large design has objects: every command measures them all, and with
+/// too few kept it would do so anew each time.
+const BOUNDS_MEMO_SIZE: usize = 8192;
+
+/// `options` for a box of what is cut with `knife`. The cross-object modes take
+/// the object outlines: they hold every piece that is cut, whatever the other
+/// objects do.
+fn for_box(options: &CutOptions, knife: Knife) -> CutOptions {
+    let mut options = for_knife(options, knife.min_width_mm);
+    if options.mode.is_cross_object() {
+        options.mode = CutMode::ObjectOutlines;
+    }
+    options
+}
 
 /// [`cut_bounds`] of geometry placed with `affine` and cut with `options`,
-/// worked out every time. The cross-object modes take the box of the
-/// object outlines: it holds every piece they cut, whatever the other
-/// objects do.
+/// worked out every time. `styled` says that a line of the object has a style
+/// other than cut.
 pub fn cut_bounds_of(
     geometry: &[CutPath],
     options: &CutOptions,
     affine: Affine,
     knife: Knife,
+    styled: bool,
 ) -> Option<Rect> {
-    let options = &for_knife(options, knife.min_width_mm);
-    let outlines = CutOptions {
-        mode: CutMode::ObjectOutlines,
-        ..*options
-    };
-    let options = if options.mode.is_cross_object() {
-        &outlines
-    } else {
-        options
-    };
+    let whole = draws_whole(options, styled);
+    let options = &for_box(options, knife);
     geometry
         .iter()
-        .filter_map(|p| {
-            if cuts_its_fill(p, options, affine) {
-                let (cut, left) =
-                    cut_path_counted(p, options, affine, knife.tolerance_mm, knife.min_width_mm);
-                path_box(p, options, affine, &cut, left.slivers)
-            } else {
-                shape_bounds(p, options, affine)
-            }
-        })
+        .filter_map(|p| measured(p, options, affine, knife, whole)?.bounds())
         .reduce(|a, b| a.union(b))
+}
+
+/// The lines that [`cut_bounds`] measures, as they lie on the mat, flattened
+/// ([`Traced::new`]): `None` when it is.
+pub fn cut_outline(object: &Object, knife: Knife) -> Option<Traced> {
+    if let Some(b) = &object.bridge {
+        let points = crate::bridge::object::placed_points(object);
+        return band_outline(&points, b.width_mm);
+    }
+    let whole = draws_whole(&object.cut, crate::line_styles::has_any(object));
+    let options = for_box(&object.cut, knife);
+    let affine = object.transform.affine(object.local_bounds);
+    let measured = |p| measured(p, &options, affine, knife, whole);
+    let all = object.geometry.iter().filter_map(measured);
+    let all: Vec<Drawn> = all.collect();
+    (!all.is_empty()).then(|| Traced::new(&all))
+}
+
+/// The band of a bridge along `points` with round ends: it holds the band as
+/// it is cut and fills its [`crate::bridge::span::band_box`].
+fn band_outline(points: &[[f64; 2]], width_mm: f64) -> Option<Traced> {
+    let mut line = BezPath::new();
+    line.move_to(Point::from((points.first()?[0], points.first()?[1])));
+    for p in &points[1..] {
+        line.line_to(Point::from((p[0], p[1])));
+    }
+    let style = Stroke::new(width_mm).with_caps(kurbo::Cap::Round);
+    let band = kurbo::stroke(
+        line.iter(),
+        &style,
+        &StrokeOpts::default(),
+        BOUNDS_TOLERANCE_MM,
+    );
+    Some(Traced::new(&[Drawn {
+        band: Some(band),
+        ..Drawn::default()
+    }]))
+}
+
+/// What one path takes on the mat: its box and its outline are both made of
+/// this.
+#[derive(Debug, Default)]
+struct Drawn {
+    /// The edges of its stroke.
+    band: Option<BezPath>,
+    /// Its line, and whether that is the edge of a filled area.
+    line: Option<(BezPath, bool)>,
+    /// The pieces that are left of it where slivers are not cut.
+    pieces: Vec<BezPath>,
+}
+
+impl Drawn {
+    fn bounds(&self) -> Option<Rect> {
+        let line = self.line.iter().map(|(line, _)| line);
+        let all = self.band.iter().chain(line).chain(&self.pieces);
+        all.map(Shape::bounding_box).reduce(|a, b| a.union(b))
+    }
+}
+
+/// Whether the job draws the edges of an object as they are, slivers too: a
+/// line with a style does not go through the cut ([`styled_pieces`]). The
+/// modes across objects cut every line solid.
+fn draws_whole(options: &CutOptions, styled: bool) -> bool {
+    styled && !options.mode.is_cross_object()
+}
+
+/// What a box of `path` measures (see [`path_box`]). `options` are those of
+/// [`for_box`]; `whole` is [`draws_whole`].
+fn measured(
+    path: &CutPath,
+    options: &CutOptions,
+    affine: Affine,
+    knife: Knife,
+    whole: bool,
+) -> Option<Drawn> {
+    if !whole && cuts_its_fill(path, options, affine) {
+        let (pieces, left) = cut_path_counted(
+            path,
+            options,
+            affine,
+            knife.tolerance_mm,
+            knife.min_width_mm,
+        );
+        if left.slivers > 0 {
+            return (!pieces.is_empty()).then(|| Drawn {
+                pieces,
+                ..Drawn::default()
+            });
+        }
+    }
+    drawn_shape(path, options, affine)
+}
+
+/// The lines of a piece for [`crate::shape_pack`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Traced {
+    pub outline: Outline,
+    /// How far they may be off the real ones, mm: nothing for straight lines.
+    pub tolerance_mm: f64,
+}
+
+/// What curves are flattened with, mm, and how far they may be off then:
+/// kurbo aims at the first and does not promise it.
+const FLAT_MM: f64 = 0.005;
+const CURVE_OFF_MM: f64 = 0.01;
+
+/// How near to its start a line that was cut is closed, mm: twice what the
+/// files thin it by.
+const BACK_MM: f64 = 0.1;
+
+impl Traced {
+    fn new(all: &[Drawn]) -> Self {
+        let mut own = Self::default();
+        for drawn in all {
+            if let Some(band) = &drawn.band {
+                own.add(band, true);
+                own.tolerance_mm = CURVE_OFF_MM + BOUNDS_TOLERANCE_MM;
+            }
+            if let Some((line, filled)) = &drawn.line {
+                own.add(line, *filled);
+            }
+            for piece in &drawn.pieces {
+                own.add(piece, true);
+            }
+        }
+        own
+    }
+
+    /// The lines `paths` as they are drawn.
+    pub fn of_lines(paths: &[CutPath]) -> Self {
+        let mut own = Self::default();
+        for p in paths {
+            own.add(&p.path, false);
+        }
+        own
+    }
+
+    /// The edge of `b`.
+    pub fn of_box(b: Rect) -> Self {
+        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
+        let edge = corners.map(Point::from).to_vec();
+        Self {
+            outline: Outline {
+                loops: vec![(edge, true)],
+            },
+            tolerance_mm: 0.0,
+        }
+    }
+
+    /// Adds the subpaths of `path`; `filled`: an open one is an area too.
+    fn add(&mut self, path: &BezPath, filled: bool) {
+        let curve = |el: &PathEl| matches!(el, PathEl::QuadTo(..) | PathEl::CurveTo(..));
+        if path.elements().iter().any(curve) {
+            self.tolerance_mm = self.tolerance_mm.max(CURVE_OFF_MM);
+        }
+        let mut flat = Vec::new();
+        flatcraft_path::flatten::lines(path.iter(), FLAT_MM, |el| flat.push(el));
+        for sub in subpaths(flat) {
+            let ends = sub.segments.iter().filter_map(PathEl::end_point);
+            let mut points: Vec<Point> = std::iter::once(sub.start).chain(ends).collect();
+            let closed =
+                sub.closed || filled || (points.len() > 3 && points[0] == points[points.len() - 1]);
+            if closed && points.len() > 1 && points[0] == points[points.len() - 1] {
+                points.pop();
+            }
+            self.outline.loops.push((points, closed));
+        }
+    }
+
+    /// Adds the line through `points` as the tip went, which is off the real
+    /// one by `off_mm` at most. Where it came back to its start it is closed;
+    /// what it cut on from there is a line of its own.
+    pub(crate) fn add_cut(&mut self, points: &[Point], off_mm: f64) {
+        self.tolerance_mm = self.tolerance_mm.max(off_mm);
+        let Some(first) = points.first() else {
+            return;
+        };
+        let back = (3..points.len()).find(|i| points[*i].distance(*first) <= BACK_MM);
+        let loops = &mut self.outline.loops;
+        match back {
+            Some(i) => {
+                loops.push((points[..i].to_vec(), true));
+                if i + 1 < points.len() {
+                    loops.push((points[i..].to_vec(), false));
+                }
+            }
+            None => loops.push((points.to_vec(), false)),
+        }
+    }
+
+    /// With the lines of `other` too.
+    pub fn join(&mut self, other: Self) {
+        self.outline.loops.extend(other.outline.loops);
+        self.tolerance_mm = self.tolerance_mm.max(other.tolerance_mm);
+    }
+
+    /// With every point where `to` puts it.
+    #[must_use]
+    pub fn moved(&self, to: impl Fn(Point) -> Point) -> Self {
+        let loops = self.outline.loops.iter();
+        let loops = loops.map(|(l, closed)| (l.iter().map(|p| to(*p)).collect(), *closed));
+        Self {
+            outline: Outline {
+                loops: loops.collect(),
+            },
+            tolerance_mm: self.tolerance_mm,
+        }
+    }
+
+    /// With fewer lines ([`Outline::simple`]).
+    #[must_use]
+    pub fn simple(self) -> Self {
+        let (outline, off) = self.outline.simple();
+        Self {
+            outline,
+            tolerance_mm: self.tolerance_mm + off,
+        }
+    }
 }
 
 /// True if the cut of `path` is the edge of its fill (an outline mode,
@@ -1420,31 +1667,39 @@ pub fn outline_width(
 /// The box of the drawn shape of `path` as it is cut: the stroke outline
 /// for an outlined stroke, else the centre line (a fill's edge lies on it).
 fn shape_bounds(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Rect> {
+    drawn_shape(path, options, affine)?.bounds()
+}
+
+/// What [`shape_bounds`] measures.
+fn drawn_shape(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Drawn> {
     let placed = affine * &path.path;
-    if !flatcraft_core::geometry::has_segments(&placed) {
-        return None;
-    }
-    let centre = placed.bounding_box();
-    let style = options
-        .mode
-        .cuts_outlines()
+    let outlines = options.mode.cuts_outlines();
+    let filled = outlines && path.paint.fill.is_some();
+    let style = outlines
         .then(|| outline_style(path.paint, options, affine))
         .flatten();
     let Some(style) = style.filter(|_| is_finite(&placed)) else {
-        return Some(centre);
+        return flatcraft_core::geometry::has_segments(&placed).then(|| Drawn {
+            line: Some((placed, filled)),
+            ..Drawn::default()
+        });
     };
+    let placed = with_places(placed);
     let closed = close_meeting_ends(&placed);
-    let outline = kurbo::stroke(
+    let band = kurbo::stroke(
         closed.iter(),
         &style,
         &StrokeOpts::default(),
         BOUNDS_TOLERANCE_MM,
     );
-    let stroke = outline.bounding_box();
-    Some(if path.paint.fill.is_some() {
-        stroke.union(centre)
-    } else {
-        stroke
+    // A line without length has edges only when its ends are round or square.
+    // With flat ends nothing of it shows, and the empty band would have its
+    // box at 0,0.
+    let filled = filled && flatcraft_core::geometry::has_segments(&placed);
+    flatcraft_core::geometry::has_segments(&band).then(|| Drawn {
+        band: Some(band),
+        line: filled.then_some((placed, true)),
+        pieces: Vec::new(),
     })
 }
 
@@ -1514,7 +1769,8 @@ fn outline_style(paint: Paint, options: &CutOptions, affine: Affine) -> Option<S
         // otherwise.
         StrokeMode::Auto => width >= auto_threshold_mm(options, 0.0),
     };
-    if !outline || !width.is_finite() || width <= 0.0 {
+    // A stroke wider than any place is a damaged file, as one without a number.
+    if !outline || width.is_nan() || width <= 0.0 || width > FARTHEST_MM {
         return None;
     }
     let style = Stroke::new(width).with_caps(match s.cap {
@@ -1542,6 +1798,10 @@ fn object_outlines(
         return (vec![placed], PieceFacts::default());
     }
     let style = outline_style(paint, options, affine);
+    let placed = match (paint.fill, &style) {
+        (None, None) => placed,
+        _ => with_places(placed),
+    };
     let shapes = match (paint.fill, style) {
         // Stroke-only paths with a centre-line stroke and unpainted paths:
         // the path itself.
@@ -1576,19 +1836,7 @@ pub(crate) fn outlined_area(
     style: &Stroke,
     tolerance: f64,
 ) -> Vec<Vec<Contour>> {
-    let closed = close_meeting_ends(placed);
-    let outline = kurbo::stroke(
-        closed.iter(),
-        style,
-        &StrokeOpts::default(),
-        tolerance / 4.0,
-    );
-    let outline = contours(outline.iter(), tolerance / 4.0);
-    let outline = boolean(&outline, &[], OverlayFill::NonZero, tolerance);
-    let outline: Vec<Contour> = outline.into_iter().flatten().collect();
-    let bands = bands(&closed, style.width / 2.0, tolerance / 2.0);
-    let stroke = boolean(&outline, &bands, OverlayFill::NonZero, tolerance);
-    let stroke: Vec<Contour> = stroke.into_iter().flatten().collect();
+    let stroke = strokes::paint(&close_meeting_ends(placed), style, tolerance);
     match fill {
         // Fill first, as its own rule, then united with the stroke.
         Some(rule) => {
@@ -1940,9 +2188,11 @@ fn spurs(centre: &[Contour], fill: &[Vec<Contour>], tolerance: f64) -> Vec<BezPa
     if centre.is_empty() || fill.is_empty() {
         return Vec::new();
     }
-    let centre = centre.to_vec();
-    let shapes = fill.to_vec();
-    let edges: Vec<Contour> = fill
+    let centre = for_overlay(centre).into_owned();
+    let shapes: Vec<Vec<Contour>> = (fill.iter())
+        .map(|shape| for_overlay(shape).into_owned())
+        .collect();
+    let edges: Vec<Contour> = shapes
         .iter()
         .flatten()
         .filter_map(|c| {
@@ -2133,6 +2383,7 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
 fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -> Option<Necks> {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+    let shape = &*for_overlay(shape);
     let half = min_width / 2.0;
     if !(half.is_finite() && half > tolerance) || shape.first().is_none_or(|c| c.len() < 3) {
         return None;
@@ -2206,7 +2457,10 @@ fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -
 fn shape_without(shape: &[Contour], cut: &[Contour], tolerance: f64) -> Vec<Vec<Contour>> {
     let mut options = OverlayOptions::<f64>::default();
     options.min_output_area = tolerance * tolerance;
-    let (subj, cut) = (shape.to_vec(), cut.to_vec());
+    let (subj, cut) = (
+        for_overlay(shape).into_owned(),
+        for_overlay(cut).into_owned(),
+    );
     FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
         .overlay(OverlayRule::Difference, OverlayFill::NonZero)
         .into_iter()
@@ -2415,43 +2669,6 @@ pub fn hairline_mm(tolerance: f64, min_width: f64) -> f64 {
     min_width.max(tolerance)
 }
 
-/// One rectangle per flattened segment of `path`, `half` to each side, all
-/// wound the same way. kurbo's outline follows parallel curves and has no
-/// joins between smooth segments, so where the stroke is wider than a
-/// curve's radius (a small dot) it leaves a hole that the paint covers.
-/// The bands fill exactly that: everything within `half` of a segment is
-/// paint. Joins and caps still come from kurbo.
-fn bands(path: &BezPath, half: f64, tolerance: f64) -> Vec<Contour> {
-    let mut out = Vec::new();
-    let mut band = |a: [f64; 2], b: [f64; 2]| {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len = dx.hypot(dy);
-        if len <= 0.0 {
-            return;
-        }
-        let (nx, ny) = (-dy * half / len, dx * half / len);
-        // Counter-clockwise in the shoelace sense for every segment.
-        out.push(vec![
-            [a[0] - nx, a[1] - ny],
-            [b[0] - nx, b[1] - ny],
-            [b[0] + nx, b[1] + ny],
-            [a[0] + nx, a[1] + ny],
-        ]);
-    };
-    for sub in subpaths(path.iter()) {
-        let points = sub.points(tolerance);
-        for pair in points.windows(2) {
-            band(pair[0], pair[1]);
-        }
-        if sub.closed
-            && let (Some(first), Some(last)) = (points.first(), points.last())
-        {
-            band(*last, *first);
-        }
-    }
-    out
-}
-
 /// One subpath: its start, its drawing segments and whether it is closed.
 struct Subpath {
     start: Point,
@@ -2487,7 +2704,7 @@ impl Subpath {
     /// The flattened points, from the start to the last drawn point.
     fn points(&self, tolerance: f64) -> Contour {
         let mut c: Contour = Vec::new();
-        kurbo::flatten(self.elements(), tolerance, |el| match el {
+        flatcraft_path::flatten::lines(self.elements(), tolerance, |el| match el {
             PathEl::MoveTo(p) | PathEl::LineTo(p) => c.push([p.x, p.y]),
             // `flatten` only emits moves, lines and closes.
             _ => {}
@@ -2750,9 +2967,18 @@ struct NearIndex<'a> {
     grid: std::collections::HashMap<(i64, i64), Vec<(usize, usize)>>,
 }
 
+/// How many marks the lines of a [`NearIndex`] get for their length: 20 m of
+/// them at a reach of 0.01 mm.
+const MOST_MARKS: f64 = 2_000_000.0;
+
 impl<'a> NearIndex<'a> {
     fn new(lines: &'a [&'a [[f64; 2]]], reach: f64) -> Self {
-        let cell = 2.0 * reach;
+        let long = lines.iter().flat_map(|l| l.windows(2));
+        let long: f64 = long
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        // Larger cells find the same lines, they only look at more of them.
+        let cell = (2.0 * reach).max(2.0 * long / MOST_MARKS);
         let mut index = Self {
             lines,
             reach,
@@ -2989,6 +3215,75 @@ fn fill_rule(rule: FillRule) -> OverlayFill {
     }
 }
 
+/// How far from 0,0 a point may be, mm: twice as far as any object, so that a
+/// stroke or an outline around it is never touched.
+const FARTHEST_MM: f64 = 2.0 * flatcraft_core::transform::MAX_PLACEMENT_MM;
+
+/// Whether a point has a place: it is a number, and not too far away.
+fn has_place(p: Point) -> bool {
+    p.x.abs() <= FARTHEST_MM && p.y.abs() <= FARTHEST_MM
+}
+
+/// `path` without its points that have no place: a line goes on to the next one
+/// ([`for_overlay`]). A curve with such a handle is a line, for flattening it
+/// would never end.
+fn with_places(path: BezPath) -> BezPath {
+    if without_place(&path) == 0 {
+        return path;
+    }
+    let mut out = BezPath::new();
+    // Whether the subpath has a start.
+    let mut begun = false;
+    for el in path.elements() {
+        let all = match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => has_place(p),
+            PathEl::QuadTo(a, b) => has_place(a) && has_place(b),
+            PathEl::CurveTo(a, b, c) => has_place(a) && has_place(b) && has_place(c),
+            PathEl::ClosePath => begun,
+        };
+        if matches!(el, PathEl::MoveTo(_)) {
+            begun = false;
+        }
+        match el.end_point().filter(|p| has_place(*p)) {
+            Some(p) if !begun => {
+                out.move_to(p);
+                begun = true;
+            }
+            Some(_) if all => out.push(*el),
+            Some(p) => out.line_to(p),
+            None if all => out.push(*el),
+            None => {}
+        }
+    }
+    out
+}
+
+/// How many points of the placed `path` have no place. An outline goes on without
+/// one that is too far away ([`for_overlay`]), and a job with one that is no
+/// number is refused.
+pub(crate) fn without_place(path: &BezPath) -> usize {
+    let of = |el: &PathEl| match *el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
+        PathEl::QuadTo(a, b) => vec![a, b],
+        PathEl::CurveTo(a, b, c) => vec![a, b, c],
+        PathEl::ClosePath => Vec::new(),
+    };
+    let points = path.elements().iter().flat_map(of);
+    points.filter(|p| !has_place(*p)).count()
+}
+
+/// `contours` without the points that the overlay code cannot take: one that is
+/// no number would stop the program there. Everything goes through here first.
+pub(crate) fn for_overlay(contours: &[Contour]) -> Cow<'_, [Contour]> {
+    let good = |p: &[f64; 2]| has_place(Point::new(p[0], p[1]));
+    if contours.iter().flatten().all(good) {
+        return Cow::Borrowed(contours);
+    }
+    let rest = |c: &Contour| -> Contour { c.iter().copied().filter(|p| good(p)).collect() };
+    let rest = contours.iter().map(rest);
+    Cow::Owned(rest.filter(|c: &Contour| c.len() > 1).collect())
+}
+
 /// `subj` (and `clip`, if any) united, each under `rule`. The result's
 /// contours are oriented (outer edges one way, holes the other), so a
 /// second boolean may read them with the non-zero rule.
@@ -2998,6 +3293,7 @@ fn boolean(
     rule: OverlayFill,
     tolerance: f64,
 ) -> Vec<Vec<Contour>> {
+    let (subj, clip) = (for_overlay(subj), for_overlay(clip));
     if subj.is_empty() && clip.is_empty() {
         return Vec::new();
     }
@@ -3009,8 +3305,7 @@ fn boolean(
     } else {
         OverlayRule::Union
     };
-    let subj = subj.to_vec();
-    let clip = clip.to_vec();
+    let (subj, clip) = (subj.into_owned(), clip.into_owned());
     FloatOverlay::with_subj_and_clip_custom(&subj, &clip, options, Solver::default())
         .overlay(overlay_rule, rule)
 }
@@ -3083,6 +3378,62 @@ pub(crate) mod tests {
 
     use super::*;
     use kurbo::ParamCurveArclen as _;
+
+    /// A square of 10 mm, and one with a point that is no number, one too far
+    /// away and one with nothing else.
+    pub(crate) fn with_bad_points() -> Vec<Contour> {
+        let square = |x: f64| vec![[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0], [x, 10.0]];
+        let mut all = vec![square(0.0), square(20.0), square(40.0)];
+        all[1].insert(2, [f64::NAN, 5.0]);
+        all[2].insert(0, [5.0, f64::INFINITY]);
+        all[2].push([-1e200, 0.0]);
+        all.push(vec![[f64::NAN; 2]; 3]);
+        all
+    }
+
+    #[test]
+    fn a_point_that_is_no_number_stops_nothing() {
+        let bad = with_bad_points();
+        let good = for_overlay(&bad);
+        assert_eq!(good.len(), 3);
+        assert!(good.iter().all(|c| c.len() == 4), "{good:?}");
+        assert!(matches!(for_overlay(&good), Cow::Borrowed(_)));
+        assert_eq!(boolean(&bad, &[], OverlayFill::NonZero, 0.01).len(), 3);
+        assert_eq!(boolean(&bad, &bad, OverlayFill::NonZero, 0.01).len(), 3);
+        assert!(boolean(&bad[3..], &[], OverlayFill::NonZero, 0.01).is_empty());
+        assert!(shape_without(&bad, &bad, 0.01).is_empty());
+        for shape in bad.chunks(1).chain([&bad[..]]) {
+            for precheck in [false, true] {
+                necks_of(shape, 1.0, 0.01, precheck);
+            }
+            spurs(&bad, &[shape.to_vec()], 0.01);
+        }
+    }
+
+    /// No design reaches farther than the size limit, and an edge that is as
+    /// long as the workshop takes no more marks than a few millions.
+    #[test]
+    fn a_far_point_and_a_long_edge_stay_cheap() {
+        let far = |x: f64| vec![vec![[0.0, 0.0], [x, 0.0], [10.0, 10.0], [0.0, 10.0]]];
+        assert_eq!(for_overlay(&far(1e6))[0].len(), 4);
+        assert_eq!(for_overlay(&far(1e7))[0].len(), 3);
+        let edge = [[0.0, 0.0], [60_000.0, 0.0]];
+        let lines = [&edge[..]];
+        let index = NearIndex::new(&lines, 0.01);
+        let marks = index.grid.len();
+        assert!(marks <= 2_100_000, "{marks}");
+        for x in [0.0, 0.013, 1234.5678, 59_999.99] {
+            for (y, near) in [
+                (0.0, true),
+                (0.0099, true),
+                (-0.0099, true),
+                (0.0101, false),
+            ] {
+                assert_eq!(index.near([x, y]), near, "{x} {y}");
+            }
+        }
+        assert!(!index.near([60_000.02, 0.0]) && !index.near([-0.02, 0.0]));
+    }
 
     /// The path of [`spine_checked`].
     fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
@@ -3336,9 +3687,12 @@ pub(crate) mod tests {
     fn the_box_memo_is_bounded_and_holds_no_geometry() {
         // A memo of its own: other tests use the process-wide one meanwhile.
         let memo = std::sync::Mutex::new(BoundsMemo::default());
-        let len = || memo.lock().unwrap().entries.len();
+        let len = || memo.lock().unwrap().0.len();
         let mut objects = Vec::new();
-        for k in 0..(BOUNDS_MEMO_SIZE + 60) {
+        let mut k = 0;
+        // Past the first time it is full, until it is full again.
+        while k < BOUNDS_MEMO_SIZE + 60 || len() < BOUNDS_MEMO_SIZE {
+            k += 1;
             let x = k as f64;
             let path = kurbo::Rect::new(x, 0.0, x + 5.0, 5.0).to_path(0.01);
             let geometry = vec![CutPath {

@@ -1,5 +1,5 @@
 //! The window's long commands (import, trace, reload, relink, Split by
-//! colour, open, export, a send to the Simulator) on a worker thread, through the
+//! colour, Arrange once by shape, open, export, a send to the Simulator) on a worker thread, through the
 //! engine's unlocked path
 //! (`flatcraft_engine::unlocked`): the session lock is held only for the
 //! snapshot and the store, so the window keeps drawing and an agent keeps
@@ -23,14 +23,16 @@ use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::Value;
 
+use super::import_ask::is_project;
+
 /// How long a frame waits for a long command it just started.
 pub const LONG_WAIT: Duration = Duration::from_millis(50);
 
 /// Why an action that starts a long command is dimmed while one runs.
-pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, split, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
+pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, split, arranging, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
 
 /// The hover card of the busy note.
-pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. The window keeps working meanwhile: you can look around, zoom and change things. Imports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
+pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. You can look around, zoom and change things meanwhile.\nImports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
 
 /// What a long command works on and runs.
 #[derive(Debug, Clone)]
@@ -41,6 +43,18 @@ pub enum Work {
         doc_id: Option<u64>,
         command: &'static str,
         params: Value,
+    },
+    /// The import the windows "Which pages do you want?" and "How big is this
+    /// drawing?" ask for: `files` of
+    /// `object.import`, put side by side in the same undo step
+    /// ([`flatcraft_engine::unlocked::import_side_by_side`]). `None` is the
+    /// document active when it begins.
+    /// `seen` are the files as they were looked at: when one changed since,
+    /// nothing is imported.
+    ImportPages {
+        doc_id: Option<u64>,
+        files: Value,
+        seen: Vec<flatcraft_engine::commands::import::SeenFile>,
     },
     /// `project.open` of a file.
     Open(PathBuf),
@@ -126,8 +140,17 @@ impl Work {
 pub enum Then {
     /// `after_command` while `doc_id` is still active.
     Command { doc_id: Option<u64> },
-    /// The same, then Layout (a drop of files).
-    ImportToPrepare,
+    /// The same, then Layout (a drop of files), unless the person went
+    /// somewhere else since: `from` is the workspace it was asked for in.
+    /// `failed` are files that were looked at and cannot be read, and why.
+    /// `again` asks about the files once more when one of them changed. It
+    /// also holds what was dropped behind the files, until the import is
+    /// answered, and names the project an import from Home has made.
+    ImportToPrepare {
+        failed: Vec<(PathBuf, String)>,
+        from: super::Workspace,
+        again: Option<super::import_ask::Request>,
+    },
     /// The "Exported" toast for `path`.
     Export(PathBuf),
     /// The "Debug report saved" toast for `path`.
@@ -165,6 +188,7 @@ impl LongJob {
     pub fn command(&self) -> &'static str {
         match &self.work {
             Work::Command { command, .. } => command,
+            Work::ImportPages { .. } => "object.import",
             Work::Open(_) | Work::Design { .. } | Work::Sample { .. } | Work::Recover { .. } => {
                 "project.open"
             }
@@ -196,6 +220,7 @@ pub fn note(command: &str) -> &'static str {
         "object.retrace" => "Tracing...",
         "object.paste_data" => "Pasting...",
         "object.split_by_colour" => "Splitting by colour...",
+        "arrange.auto" => "Arranging...",
         "object.reload" => "Reading the files again...",
         "object.relink" => "Reading the file...",
         "document.export" => "Exporting...",
@@ -213,6 +238,7 @@ pub fn next_text(command: &str) -> &'static str {
         "object.retrace" => "tracing",
         "object.paste_data" => "pasting",
         "object.split_by_colour" => "splitting by colour",
+        "arrange.auto" => "arranging",
         "object.reload" => "reading the files again",
         "object.relink" => "reading the file",
         "document.export" => "exporting",
@@ -229,10 +255,39 @@ pub type Done = (LongJob, Result<Value, CommandError>);
 /// What runs a long command's work on the worker.
 type Runner = Arc<dyn Fn(&SharedSession, Work) -> Result<Value, CommandError> + Send + Sync>;
 
+impl LongJob {
+    /// What was dropped behind the files of this import, now that it is
+    /// answered. Not while its window asks again: a project that opens
+    /// could replace the document the window imports into.
+    pub(super) fn take_rest(&mut self, result: &Result<Value, CommandError>) -> Vec<PathBuf> {
+        let asks_again =
+            result.as_ref().err() == Some(&flatcraft_engine::unlocked::files_changed());
+        match &mut self.then {
+            Then::ImportToPrepare {
+                again: Some(again), ..
+            } if !asks_again => std::mem::take(&mut again.rest),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many projects open behind it, dropped with its files.
+    fn opens_behind(&self) -> usize {
+        match &self.then {
+            Then::ImportToPrepare {
+                again: Some(again), ..
+            } => again.rest.iter().filter(|p| is_project(p)).count(),
+            _ => 0,
+        }
+    }
+}
+
 /// The queue of long commands and the one that runs.
 pub struct LongJobs {
     queue: VecDeque<LongJob>,
     running: Option<(LongJob, Receiver<Result<Value, CommandError>>)>,
+    /// What waits while something else is queued ahead of it
+    /// ([`LongJobs::hold`]).
+    held: VecDeque<LongJob>,
     repaint: egui::Context,
     runner: Runner,
 }
@@ -242,6 +297,7 @@ impl LongJobs {
         Self {
             queue: VecDeque::new(),
             running: None,
+            held: VecDeque::new(),
             repaint: ctx.clone(),
             runner: Arc::new(run),
         }
@@ -256,20 +312,29 @@ impl LongJobs {
         self.runner = Arc::new(f);
     }
 
+    /// The window its commands wake up.
+    pub(super) fn context(&self) -> &egui::Context {
+        &self.repaint
+    }
+
     /// The busy note while a long command runs or waits: what runs, and
     /// what waits behind it ("Importing... (opening next)"), so a second
     /// request (an Open by Cmd+O) shows that it was taken.
     pub fn note(&self) -> Option<String> {
-        let mut jobs = self.running.iter().map(|(j, _)| j).chain(self.queue.iter());
-        let first = jobs.next()?;
-        let waiting: Vec<&LongJob> = jobs.collect();
+        let jobs = || self.running.iter().map(|(j, _)| j).chain(self.queue.iter());
+        let first = jobs().next()?;
+        // The project dropped behind an import is queued when that is done.
+        let texts = jobs().flat_map(|j| {
+            let behind = std::iter::repeat_n(next_text("project.open"), j.opens_behind());
+            std::iter::once(j.next_text()).chain(behind)
+        });
+        let waiting: Vec<&str> = texts.skip(1).collect();
         Some(match waiting.as_slice() {
             [] => first.note().to_string(),
-            [next] => format!("{} ({} next)", first.note(), next.next_text()),
+            [next] => format!("{} ({next} next)", first.note()),
             [next, rest @ ..] => format!(
-                "{} ({} next, {} more waiting)",
+                "{} ({next} next, {} more waiting)",
                 first.note(),
-                next.next_text(),
                 rest.len()
             ),
         })
@@ -286,6 +351,7 @@ impl LongJobs {
             .iter()
             .map(|(j, _)| j)
             .chain(self.queue.iter())
+            .chain(self.held.iter())
             .any(|j| j.command() == id)
     }
 
@@ -341,6 +407,18 @@ impl LongJobs {
     /// Queues `job`.
     pub fn push(&mut self, job: LongJob) {
         self.queue.push_back(job);
+    }
+
+    /// Sets the waiting jobs aside, so what is queued next runs before
+    /// them, until [`LongJobs::release`]. [`LongJobs::has`] still counts
+    /// them: a file dropped meanwhile knows that their project will open.
+    pub(super) fn hold(&mut self) {
+        self.held = std::mem::take(&mut self.queue);
+    }
+
+    /// Puts what [`LongJobs::hold`] set aside behind what was queued since.
+    pub(super) fn release(&mut self) {
+        self.queue.append(&mut self.held);
     }
 
     /// Starts the next command when none runs, and gives back the one that
@@ -411,6 +489,11 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             command,
             params,
         } => unlocked::execute(session, command, params, Origin::User),
+        Work::ImportPages {
+            doc_id,
+            files,
+            seen,
+        } => unlocked::import_side_by_side(session, doc_id, files, seen),
         Work::Open(path) => unlocked::execute(
             session,
             "project.open",

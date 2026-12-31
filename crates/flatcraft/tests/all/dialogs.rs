@@ -627,3 +627,100 @@ fn enter_in_a_name_field_still_confirms_other_dialogs() {
         "Enter in the name field saved the preset"
     );
 }
+
+// ------------------------------------------------- work that a close would lose
+
+fn close_request(h: &mut AppHarness) -> bool {
+    let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    root.or_default().events.push(egui::ViewportEvent::Close);
+    let got = capture(h, |h| h.step());
+    got.viewport.contains(&egui::ViewportCommand::CancelClose)
+}
+
+const STILL_WORKING: &str = "Quit while FlatCraft is still working?";
+
+/// A window whose look into a file waits until what comes with it is dropped.
+fn slow_look(dir: &tempfile::TempDir) -> (AppHarness, std::sync::mpsc::Sender<()>) {
+    let s = session(dir);
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let mut h = harness_with(dir, s, |mut app| {
+        app.ui.import_ask.hook = Some(std::sync::Arc::new(
+            move |step: flatcraft::ui::import_ask::worker::Step<'_>| {
+                if matches!(step, flatcraft::ui::import_ask::worker::Step::Look(_)) {
+                    let _ = held.lock().unwrap().recv();
+                }
+            },
+        ));
+        app
+    });
+    let page = "/MediaBox [0 0 170.08 226.77]";
+    let square: &[u8] = b"20 20 m 100 20 l 100 100 l 20 100 l h S";
+    let file = dir.path().join("a.pdf");
+    let bytes = flatcraft_import::pdf::testing::pages_pdf(&[(page, square); 3], &[]);
+    std::fs::write(&file, bytes).unwrap();
+    let dropped = std::sync::Arc::new(crate::import_dialog::Dropped(file));
+    h.input_mut().dropped_files.push(dropped);
+    h.step();
+    assert!(app(&h).ui.import_ask.looking());
+    (h, go)
+}
+
+#[test]
+fn a_close_names_files_that_are_looked_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, go) = slow_look(&dir);
+    assert!(close_request(&mut h), "the window stays");
+    h.step();
+    assert!(shows(&h, STILL_WORKING));
+    assert!(shows(&h, "FlatCraft is still at it: Looking into a.pdf"));
+    // The question about its pages needs the person, so nothing quits.
+    drop(go);
+    wait_until(&mut h, |app| app.ui.import_ask.looking());
+    h.run_plan();
+    assert!(!closing(&h) && app(&h).ui.unsaved.is_none());
+    assert!(app(&h).ui.import_ask.shows());
+}
+
+/// The question before closing is in front of the window that says that files
+/// are looked at, whichever of the two came first, and it gets the keys.
+#[test]
+fn the_question_before_closing_is_in_front_of_a_look() {
+    const LOOKING: &str = "Looking into a.pdf";
+    for look_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, _go) = slow_look(&dir);
+        if look_first {
+            for _ in 0..4 {
+                h.step();
+            }
+            assert!(h.query_by_label(LOOKING).is_some());
+        }
+        assert!(close_request(&mut h));
+        for _ in 0..6 {
+            h.step();
+        }
+        assert!(app(&h).ui.import_ask.shows());
+        assert!(shows(&h, STILL_WORKING));
+        // Escape answers the question, and the look goes on.
+        h.key_press(egui::Key::Escape);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(app(&h).ui.unsaved.is_none(), "look first: {look_first}");
+        assert!(app(&h).ui.import_ask.looking(), "look first: {look_first}");
+        assert!(h.query_by_label(LOOKING).is_some());
+        // So does a click.
+        assert!(close_request(&mut h));
+        for _ in 0..4 {
+            h.step();
+        }
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit anyway")
+            .click();
+        let got = capture(&mut h, |h| {
+            h.step();
+            h.step();
+        });
+        assert!(got.viewport.contains(&egui::ViewportCommand::Close));
+    }
+}

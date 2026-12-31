@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_core::document::Tool;
+use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::jobs::stored::{NotKept, Unusable, cut_name, not_kept};
@@ -94,6 +95,10 @@ pub struct Earlier {
     /// When it ended, in seconds since 1970; `None` when the log does not
     /// have it any more.
     pub at: Option<i64>,
+    /// It is known that it was not done.
+    pub broke_off: bool,
+    /// The job itself, when it is of this run.
+    pub job: Option<JobId>,
 }
 
 /// Where a row's job is.
@@ -202,6 +207,15 @@ pub struct JobRow {
     /// That job, for the card.
     pub earlier: Option<Earlier>,
     pub can_run: CanRun,
+    /// Why this run kept no design of the job. It runs again all the same.
+    pub design_not_kept: Option<String>,
+    /// Why the job could not be ticked as an earlier cut
+    /// ([`JobView::not_ticked`]).
+    pub not_ticked: Option<String>,
+    /// The designs that were cut together in it; empty for any other job.
+    pub designs: Vec<CutDesign>,
+    /// What to watch out for in a joined job of this run.
+    pub warnings: Vec<String>,
 }
 
 impl JobRow {
@@ -212,6 +226,7 @@ impl JobRow {
         cut_name(&mut self.name);
         cut_name(&mut self.machine);
         self.earlier.iter_mut().for_each(|e| cut_name(&mut e.name));
+        self.designs.iter_mut().for_each(|d| cut_name(&mut d.name));
         for s in &mut self.steps {
             cut_name(&mut s.name);
             cut_name(&mut s.machine);
@@ -313,12 +328,24 @@ fn earlier(log: &CutLog, of: &str, document: &str, path: Option<&Path>) -> Earli
         Some(e) => Earlier {
             name: person_name(&e.document, e.path.is_some()),
             at: Some(seconds(Some(&e.date))).filter(|at| *at > 0),
+            broke_off: e.end.as_ref().is_some_and(|end| *end != JobEnd::Done),
+            job: None,
         },
         None => Earlier {
             name: person_name(document, path.is_some()),
             at: None,
+            broke_off: false,
+            job: None,
         },
     }
+}
+
+/// What this run knows of a job that is in the cut log.
+struct OfThisRun {
+    id: JobId,
+    not_stored: Option<String>,
+    design_not_kept: Option<String>,
+    not_ticked: Option<String>,
 }
 
 /// The rows: Now, then Next, each in the runner's order, then Recent,
@@ -346,11 +373,17 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     let in_log: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
     let mut cleared = cleared.clone();
     // The jobs of this run by their cut log entry, for the preview of an
-    // entry row, with why their data could not be saved.
-    let mut by_entry: HashMap<String, (JobId, Option<String>)> = HashMap::new();
+    // entry row, with why their data or their design could not be saved.
+    let mut by_entry: HashMap<String, OfThisRun> = HashMap::new();
     for j in &jobs {
         if let Some(e) = &j.cut_log_entry {
-            by_entry.insert(e.clone(), (j.id, j.not_stored.clone()));
+            let of_this_run = OfThisRun {
+                id: j.id,
+                not_stored: j.not_stored.clone(),
+                design_not_kept: j.design_not_kept.clone(),
+                not_ticked: j.not_ticked.clone(),
+            };
+            by_entry.insert(e.clone(), of_this_run);
             if cleared.contains(&RowKey::Job(j.id)) {
                 cleared.insert(RowKey::Entry(e.clone()));
             }
@@ -387,16 +420,19 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
             continue;
         }
         let of_this_run = by_entry.get(&e.id);
-        let source = if let Some(job) = of_this_run.and_then(|(id, _)| frozen(*id)) {
+        let source = if let Some(job) = of_this_run.and_then(|j| frozen(j.id)) {
             Source::Live(job)
         } else if let Some((_, job)) = stored.filter(|(id, _)| *id == e.id) {
             Source::Stored(Arc::clone(job))
         } else {
             Source::Logged
         };
-        let not_stored = of_this_run.and_then(|(_, why)| why.as_deref());
+        let not_stored = of_this_run.and_then(|j| j.not_stored.as_deref());
         let can_run = can_run(e, kept.get(&e.id), not_stored);
-        ended.push(entry_row(e, log, config_dir, source, can_run));
+        let mut row = entry_row(e, log, config_dir, source, can_run);
+        row.design_not_kept = of_this_run.and_then(|j| j.design_not_kept.clone());
+        row.not_ticked = of_this_run.and_then(|j| j.not_ticked.clone());
+        ended.push(row);
     }
     ended.sort_by_key(|r| std::cmp::Reverse(r.at));
     match limit.clamped() {
@@ -409,7 +445,12 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     ended.retain(|r| !cleared.contains(&r.key));
     now_rows.extend(next);
     now_rows.extend(ended);
-    now_rows.iter_mut().for_each(JobRow::cut_names);
+    for row in &mut now_rows {
+        if let (Some(of), Some(earlier)) = (&row.again_of, &mut row.earlier) {
+            earlier.job = by_entry.get(of).map(|j| j.id);
+        }
+        row.cut_names();
+    }
     now_rows
 }
 
@@ -531,6 +572,10 @@ fn entry_row(
             .as_deref()
             .map(|of| earlier(log, of, &e.document, e.path.as_deref())),
         can_run,
+        design_not_kept: None,
+        not_ticked: None,
+        designs: e.designs.clone(),
+        warnings: Vec::new(),
     }
 }
 
@@ -600,6 +645,10 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &C
         again_of: again.map(|(_, of)| of.to_string()),
         earlier: again.map(|(f, of)| earlier(log, of, &f.document, f.path.as_deref())),
         can_run: can_run_unlogged(&j, job.as_deref()),
+        design_not_kept: j.design_not_kept.clone(),
+        not_ticked: j.not_ticked.clone(),
+        designs: j.designs.clone(),
+        warnings: j.warnings.clone(),
         source: job.map_or(Source::Logged, Source::Live),
         swatches: swatches_of(&steps),
         bounds: bounds_of(&steps),
@@ -615,7 +664,7 @@ fn seconds(when: Option<&str>) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::Arc;
@@ -660,16 +709,20 @@ mod tests {
             thumbnail: Arc::new(Vec::new()),
             entry_id: format!("e-{id}"),
             again_of: None,
+            designs: Vec::new(),
+            warnings: Vec::new(),
             cut_log_entry: None,
             cut_log_error: None,
+            not_ticked: None,
             not_stored: None,
+            design_not_kept: None,
             pause_refused: None,
             usb: false,
             ended_at: ended.then(|| at(id as i64)),
         }
     }
 
-    fn one(id: u64, state: JobState) -> JobView {
+    pub fn one(id: u64, state: JobState) -> JobView {
         view(id, state, &[("Step 1", StepState::Pending)])
     }
 
@@ -745,6 +798,8 @@ mod tests {
             hpgl_speed: None,
             again_of: None,
             test_cut: false,
+            designs: Vec::new(),
+            reached: None,
             rating: None,
             recipe: None,
             notes: Vec::new(),
@@ -1233,6 +1288,8 @@ mod tests {
         let first = Earlier {
             name: "Fox at first".into(),
             at: Some(NOW - 7200),
+            broke_off: false,
+            job: None,
         };
         let job = |id| RowKey::Job(JobId(id));
         let e = |id: &str| RowKey::Entry(id.into());
@@ -1251,6 +1308,8 @@ mod tests {
                 Some(Earlier {
                     name: "Doc second".into(),
                     at: Some(NOW - 3600),
+                    broke_off: false,
+                    job: None,
                 }),
             ),
             (
@@ -1259,6 +1318,8 @@ mod tests {
                 Some(Earlier {
                     name: "Unsaved design".into(),
                     at: None,
+                    broke_off: false,
+                    job: None,
                 }),
             ),
         ];
@@ -1419,6 +1480,8 @@ mod tests {
         let frozen = move |id: JobId| Some(Arc::clone(if id.0 == 7 { &sim } else { &plain }));
         let mut fine = one(1, JobState::Done);
         fine.cut_log_entry = Some("fine".into());
+        fine.design_not_kept = Some("No design: junk".into());
+        fine.not_ticked = Some("Not ticked: junk".into());
         let mut full = one(2, JobState::Done);
         full.cut_log_entry = Some("full".into());
         full.not_stored = Some("Not saved: disk full".into());
@@ -1485,6 +1548,12 @@ mod tests {
             })
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+        // A missing design is said on the card and stops nothing.
+        let fine = rows.iter().find(|r| r.key == e("fine")).expect("a row");
+        let card = crate::ui::jobs::panel::job_card(fine, &jiff::tz::TimeZone::UTC);
+        assert!(card.contains("No design: junk"), "{card}");
+        // Nor does a job that could not be ticked as an earlier cut.
+        assert!(card.contains("Not ticked: junk"), "{card}");
     }
 
     #[test]

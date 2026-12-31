@@ -3,20 +3,18 @@
 //! is new ([`crate::session::Session::follow_tools`]).
 
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
+use crate::file_watch::{Look, Seen};
 use crate::machines::{FILE_NAME, Machines};
 use crate::machines_problem::{MachinesProblem, ProblemState, ReadError};
 
-/// How long after a change another one may have the same time in the file:
-/// the coarsest file system (FAT) counts in steps of 2 s.
-const FRESH: Duration = Duration::from_secs(2);
+/// The time, the size and the permissions of the file. The permissions:
+/// taking them away changes neither time nor size.
+type Stamp = (Option<SystemTime>, u64, u32);
 
-/// The time, the size and the permissions of the file; `None` when there is
-/// none. The permissions: taking them away changes neither time nor size.
-type Stamp = Option<(Option<SystemTime>, u64, u32)>;
-
-fn stamp(config_dir: &Path) -> Stamp {
+/// `None` when there is no file.
+fn stamp(config_dir: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(config_dir.join(FILE_NAME)).ok()?;
     #[cfg(unix)]
     let mode = std::os::unix::fs::PermissionsExt::mode(&m.permissions());
@@ -25,28 +23,10 @@ fn stamp(config_dir: &Path) -> Stamp {
     Some((m.modified().ok(), m.len(), mode))
 }
 
-/// Who asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Look {
-    /// A command: it must not miss a change.
-    Command,
-    /// A frame of the window: it must not read the file every time, and may
-    /// see a change that has the time and size of the one before a little
-    /// later.
-    Frame,
-}
-
 /// See the module.
 #[derive(Debug, Clone)]
 pub(crate) struct MachinesWatch {
-    stamp: Stamp,
-    /// When this session saw `stamp` for the first time, by its own clock:
-    /// the clock of the file may be that of a server.
-    first_seen: Option<Instant>,
-    last_read: Option<Instant>,
-    /// The file was read when `stamp` was old enough: any later change has
-    /// another time.
-    settled: bool,
+    seen: Seen<Stamp>,
     /// The machines as the file had them when it was read last.
     held: Machines,
     /// [`crate::jobs::JobRunner::tools_put_in`] at the last look.
@@ -59,10 +39,7 @@ impl MachinesWatch {
     /// For a session that just loaded `held`. The first look reads the file.
     pub(crate) fn new(held: Machines) -> Self {
         Self {
-            stamp: None,
-            first_seen: None,
-            last_read: None,
-            settled: false,
+            seen: Seen::default(),
             held,
             tools_put_in: 0,
             problem: ProblemState::default(),
@@ -122,38 +99,30 @@ impl MachinesWatch {
     }
 
     /// Whether the file with this stamp has to be read at `now`.
-    fn due(&mut self, stamp: Stamp, now: Instant, look: Look) -> bool {
-        if self.first_seen.is_none() || self.stamp != stamp {
-            self.stamp = stamp;
-            self.first_seen = Some(now);
-            self.settled = false;
-            return true;
-        }
-        !self.settled && (look == Look::Command || since(self.last_read, now) >= FRESH)
+    fn due(&mut self, stamp: Option<Stamp>, now: Instant, look: Look) -> bool {
+        self.seen.due(stamp, now, look)
     }
 
     /// Takes what the file read at `now` holds; the machines when they are
     /// not those of the last read.
     fn took(&mut self, read: Option<Machines>, now: Instant) -> Option<Machines> {
-        self.last_read = Some(now);
-        self.settled = read.is_some() && since(self.first_seen, now) >= FRESH;
+        self.seen.read(now, read.is_some());
         let read = read.filter(|read| *read != self.held)?;
         self.held = read.clone();
         Some(read)
     }
 }
 
-fn since(then: Option<Instant>, now: Instant) -> Duration {
-    then.map_or(Duration::MAX, |then| now.saturating_duration_since(then))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::file_watch::FRESH;
 
     const LATER: Duration = Duration::from_millis(500);
 
-    fn at(secs: u64, size: u64) -> Stamp {
+    fn at(secs: u64, size: u64) -> Option<Stamp> {
         Some((
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
             size,

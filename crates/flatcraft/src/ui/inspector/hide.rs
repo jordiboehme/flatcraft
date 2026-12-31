@@ -40,7 +40,7 @@ pub const SHOW_AGAIN: &str = "Show again";
 /// Its card.
 pub const SHOW_AGAIN_CARD: &str = "Shows every hint you hid in this project again, ignored pairs and groups too. Kinds you switched off in Settings stay off.";
 /// The card of the line.
-pub const HIDDEN_LINE_CARD: &str = "Hints you hid in this project about the selected objects. They are still true, they just stay quiet. Nothing that stops a cut can be hidden.";
+pub const HIDDEN_LINE_CARD: &str = "Hints you hid in this project about the selected objects. They are still true. Nothing that stops a cut can be hidden.";
 
 /// "1 hidden hint", "2 hidden hints".
 pub fn hidden_line(n: usize) -> String {

@@ -109,6 +109,7 @@ fn toasts(h: &AppHarness) -> Vec<String> {
 /// What the row in the Edit list says with the pointer on it: whether it
 /// is dimmed, and whether its card has `text`.
 fn row_says(h: &mut AppHarness, text: &str) -> (bool, bool) {
+    let text = &flatcraft::ui::groups::full(text);
     open_edit(h);
     let node = h.get_by_label(ROW);
     let dimmed = node.accesskit_node().is_disabled();

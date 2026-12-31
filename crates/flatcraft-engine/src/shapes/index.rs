@@ -70,7 +70,7 @@ struct Flat {
 /// that repeats its start.
 fn flatten(part: &BezPath, closed: bool) -> Vec<Point> {
     let mut points = Vec::new();
-    kurbo::flatten(part, TOL, |el| match el {
+    flatcraft_path::flatten::lines(part, TOL, |el| match el {
         PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
         _ => {}
     });

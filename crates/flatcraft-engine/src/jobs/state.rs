@@ -1,14 +1,17 @@
 //! What a job is: frozen at the click, then a state the runner moves on.
 
+use std::collections::BTreeSet;
+use std::fs::File;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
+use flatcraft_core::document::{CutStrategy, Document, ObjectId, Step, Tool};
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{Media, PlotterProfile};
 use flatcraft_path::Toolpath;
 use serde::{Deserialize, Serialize};
 
+use crate::cut_list::CutDesign;
 use crate::cutlog::Calibration;
 use crate::job::JobResult;
 use crate::machines::MachineId;
@@ -159,12 +162,20 @@ pub struct Check {
     /// The material line with the values and their source
     /// ([`super::check::values_line`]).
     pub values: String,
+    /// What to set on the panel of a cutter that takes no force from
+    /// FlatCraft ([`crate::session::Session::panel_line`]); `None` (null)
+    /// everywhere else and for a pen.
+    pub panel: Option<String>,
     /// Where the step's speed, force and passes come from.
     pub source: flatcraft_materials::ValueSource,
     pub speed: u8,
     pub force: u8,
     pub passes: u32,
     pub tool: ToolLine,
+    /// Whether the window has a line for the tool: not for a blade that has
+    /// neither a name nor a cap with numbers.
+    #[serde(skip)]
+    pub names_tool: bool,
     /// What the person does by hand before this step, in order, one
     /// sentence each ("Do this now"): the step's note, the tool swap, the
     /// blade cap, the material and the mat. Against the step before, or
@@ -178,11 +189,13 @@ pub struct Check {
     pub hidden: bool,
     /// Lines that ask nothing of the person: a hidden step that is still
     /// cut, a step left out because it has nothing to cut, objects
-    /// mirrored by hand in a cut that mirrors them again.
+    /// mirrored by hand in a cut that mirrors them again, and first how the
+    /// job lies to the earlier cuts on its sheets.
     pub info: Vec<String>,
-    /// How many lines of `info`, from the first on, are about the tool of a
-    /// step: values set for another blade, another tool than the project's.
-    /// The window makes them easy to notice.
+    /// How many lines of `info`, from the first on, the window makes easy to
+    /// notice: that the job lies on an earlier cut, and what is about the tool
+    /// of a step (values set for another blade, another tool than the
+    /// project's).
     #[serde(skip)]
     pub tool_notes: usize,
     /// How the step is cut mirrored: layout or each_group; `None` (null)
@@ -426,6 +439,8 @@ pub struct FrozenStep {
     /// What it says of a picked tool that is not the one that cuts or
     /// draws ([`crate::session::Session::tool_note`]).
     pub tool_note: Option<String>,
+    /// What to set on the cutter's panel ([`Check::panel`]).
+    pub panel: Option<String>,
     /// The speed and force of the step are those of its picked pen: the
     /// check does not call them set by hand.
     pub pen_values: bool,
@@ -658,8 +673,8 @@ pub struct FrozenJob {
     /// (`None` without a mark).
     pub blade_cut_m: Option<f64>,
     /// The document the job was frozen from, as it was at the click.
-    /// `None` for jobs not frozen from an open document (tests that build
-    /// one by hand).
+    /// `None` for jobs not frozen from an open document: a job run again, a
+    /// joined one ([`Self::designs`]).
     pub at_click: Option<DocAtClick>,
     /// How wide the roll is that the job is cut on, as the document said
     /// at the click (`JobSettings::roll_width_mm`); `None` is the widest
@@ -687,6 +702,71 @@ pub struct FrozenJob {
     /// back at the origin after it: the same job again cuts over it. Not
     /// stored either.
     pub goes_back: bool,
+    /// Where it cuts on a mat, to see before the start check whether that is on
+    /// an earlier cut. Not stored either: a job run again goes by its lines.
+    pub earlier: crate::earlier::ahead::Ahead,
+    /// The designs of the cut list that were packed together for this job;
+    /// empty for any other job. A joined job belongs to no open document
+    /// ([`Self::at_click`]) and to no file ([`Self::path`]).
+    pub designs: Vec<CutDesign>,
+    /// What the job's design under Recent is made of once it ran
+    /// ([`super::stored::design`]).
+    pub design: DesignSlot,
+}
+
+/// What a job's design under Recent is made of.
+#[derive(Debug)]
+pub(crate) enum Design {
+    /// The document a send was frozen from, not yet narrowed.
+    Frozen {
+        document: Arc<Document>,
+        /// The objects a one-off send cuts of it; `None` for a whole job.
+        only: Option<Arc<BTreeSet<ObjectId>>>,
+        /// The name of the preset the document is set to, which is not
+        /// always the one the job was planned with; empty when not known.
+        plotter_name: String,
+    },
+    /// The design file of the job `of`, open since the click of a repeat:
+    /// it reads even when that job is removed meanwhile. A repeat takes it
+    /// over as it is.
+    Kept { file: File, len: u64, of: String },
+    /// That file is there and cannot be opened.
+    Unreadable,
+}
+
+/// The [`Design`] a job holds until it ended. Empty for a joined job, a
+/// calibration series and a job from data that had no design. Clones share
+/// it, and two are equal when they are the same one or both empty.
+#[derive(Debug, Clone, Default)]
+pub struct DesignSlot(Arc<Mutex<Option<Design>>>);
+
+impl DesignSlot {
+    pub(crate) fn new(design: Design) -> Self {
+        Self(Arc::new(Mutex::new(Some(design))))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Design>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    /// Lets go of it, once it is written or nothing will write it.
+    pub(crate) fn release(&self) {
+        self.lock().take();
+    }
+
+    pub(crate) fn with<T>(&self, f: impl FnOnce(Option<&Design>) -> T) -> T {
+        f(self.lock().as_ref())
+    }
+}
+
+impl PartialEq for DesignSlot {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || (!self.is_held() && !other.is_held())
+    }
 }
 
 impl FrozenJob {
@@ -698,6 +778,41 @@ impl FrozenJob {
             .as_ref()
             .map_or(&self.profile, |a| &a.then.profile)
     }
+
+    /// What the plan of every step has to say, and in a joined job first
+    /// what opening its designs said. How it lies to the earlier cuts is in
+    /// [`Self::earlier`].
+    pub fn warnings(&self) -> Vec<String> {
+        let all = self.steps.iter().flat_map(|s| &s.summary.warnings);
+        all.cloned().collect()
+    }
+
+    /// [`Self::warnings`] with `earlier`, what there is to say of the earlier
+    /// cuts. The sheet of a joined job may have said some of it.
+    pub(super) fn warnings_with(&self, earlier: &[String]) -> Vec<String> {
+        let mut all = self.warnings();
+        for said in earlier {
+            if !all.contains(said) {
+                all.push(said.clone());
+            }
+        }
+        all
+    }
+
+    /// Whether designs of the cut list were packed together for this job.
+    pub fn is_joined(&self) -> bool {
+        !self.designs.is_empty()
+    }
+}
+
+/// What a joined job brings along from its packed sheet, before it is
+/// planned; empty for any other job.
+#[derive(Debug, Clone, Default)]
+pub struct Joined {
+    /// [`FrozenJob::designs`].
+    pub designs: Vec<CutDesign>,
+    /// What opening the designs said.
+    pub warnings: Vec<String>,
 }
 
 /// A job as the window and agents see it.
@@ -733,15 +848,34 @@ pub struct JobView {
     /// The entry this job was run again from; `None` for any other job.
     #[serde(skip)]
     pub again_of: Option<String>,
+    /// The designs of a joined job ([`FrozenJob::designs`]); empty for any
+    /// other job.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub designs: Vec<CutDesign>,
+    /// What to show before the knife moves: how the job lies to the earlier
+    /// cuts on its sheets ([`crate::earlier::ahead`]), and for a joined job
+    /// all its warnings ([`FrozenJob::warnings`]); until that one is planned
+    /// only those of its designs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
+    /// Why a job that ran could not be ticked as an earlier cut of its sheet
+    /// ([`crate::earlier`]): FlatCraft will not keep the next job away from
+    /// it until the person ticks it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_ticked: Option<String>,
     /// Why the data to run the job again could not be saved, once a job
     /// that ran ended. `None` too for a job that is never kept
     /// ([`super::stored::not_kept`]).
     #[serde(skip)]
     pub not_stored: Option<String>,
+    /// Why the design of a job that ran was not kept, though it has one.
+    /// The job runs again all the same.
+    #[serde(skip)]
+    pub design_not_kept: Option<String>,
     /// Why the job cannot be paused (a job on a USB plotter), or `None`.
     #[serde(skip)]
     pub pause_refused: Option<&'static str>,

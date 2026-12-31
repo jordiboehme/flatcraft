@@ -58,6 +58,7 @@ use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::jobs::check::in_colour;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::machine_tools::BladeOfJob;
 use flatcraft_engine::recall::{StepNow, StepRecall, blade_differs, use_params};
 use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
@@ -89,7 +90,7 @@ pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own";
 /// order.
 pub const DO_THIS_NOW: &str = "Do this now";
 /// The hover card of [`DO_THIS_NOW`].
-pub const DO_THIS_NOW_CARD: &str = "Do these at the machine before you start, top to bottom. The first one is the note the step was given, if it has one. Like a pit stop: everything done, then go.";
+pub const DO_THIS_NOW_CARD: &str = "Do these at the machine before you start, top to bottom.\nThe first one is the note the step was given, if it has one. Like a pit stop: everything done, then go.";
 /// Under the Mat line when the step before keeps the mat loaded.
 pub const MAT_STAYS: &str = "do not move the mat, or the steps will not line up";
 /// Under the Blade line.
@@ -126,7 +127,7 @@ pub const OPEN_AGAIN: &str = "Show the check";
 /// The hover card of [`OPEN_AGAIN`].
 pub const OPEN_AGAIN_CARD: &str = "Opens this job's start check again: what to set up on the machine, and the button that starts it.";
 /// The hover card of [`NOT_NOW`].
-pub const NOT_NOW_HINT: &str = "Folds this check to its title and starts nothing. The job keeps waiting, and the jobs behind it on this machine wait too. Show the check opens it again.";
+pub const NOT_NOW_HINT: &str = "Folds this check to its title and starts nothing. The job and the jobs behind it on this machine keep waiting.\nShow the check opens it again.";
 /// Why the start button of a Simulator job's card waits.
 pub const SIM_HOLD: &str = "The simulation of the step before plays first.";
 /// The hover card of [`STOP_JOB`].
@@ -137,15 +138,15 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// again ran ([`Check::changed_since`]).
 pub const CHANGED: &str = "Changed since then";
 /// The hover card of [`CHANGED`].
-pub const CHANGED_CARD: &str = "The settings of your plotter, its mat or its blades are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
+pub const CHANGED_CARD: &str = "Your plotter, its mat or its blades are not set as they were when this job ran. Run it as then keeps the old settings.\nThat is fine if you want that. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
 /// The start button of a job on a changed machine.
 pub const AS_THEN: &str = "Run it as then";
 /// The hover card of [`AS_THEN`].
-pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter, its mat and its blades. On a plotter it moves right away.";
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings. On a plotter it moves right away.\nThese are the settings of the plotter, its mat and its blades.";
 /// The other way for such a job.
 pub const USE_INSTEAD: &str = "Use these settings instead";
 /// The hover card of [`USE_INSTEAD`].
-pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it. Then send it from Prepare, and FlatCraft plans it for the machine as it is now.";
+pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it.\nThen send it from Prepare, and FlatCraft plans it for the machine as it is now.";
 /// Why [`USE_INSTEAD`] is dimmed once a part of the job ran.
 pub const USE_LATE_WHY: &str =
     "A part of this job ran already. Run the rest as then, or stop the job.";
@@ -323,6 +324,10 @@ pub struct StartCheck {
     /// The mark of the job's machine (Eject, an end not seen, a reset),
     /// with its line and button on the card; set every frame.
     pub(crate) mark: Option<super::machines_panel::Marked>,
+    /// What to say about the blade: nobody told FlatCraft which one it is,
+    /// or it was told after the job was made; set every frame in Jobs, only to
+    /// show it.
+    pub(crate) blade: Option<BladeOfJob>,
     /// The save area: the person's design has no file or unsaved changes
     /// (only at the check of the first step, with "Offer to save" on).
     pub offer: Option<OfferState>,
@@ -433,6 +438,7 @@ impl StartCheck {
             ticked: [false; 4],
             hold: None,
             mark: None,
+            blade: None,
             offer: None,
             look: None,
             changed: false,
@@ -1232,6 +1238,10 @@ pub(crate) fn body(
             egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text)).wrap(),
         );
     }
+    if let Some(blade) = &open.blade {
+        space(ui);
+        ui.add(egui::Label::new(RichText::new(blade.line()).color(t.warn_text)).wrap());
+    }
     // The lines about the blade or pen first, easy to notice: values set
     // for another blade can spoil the cut. No frame, so "Do this now" stays
     // the loudest.
@@ -1314,7 +1324,17 @@ pub(crate) fn body(
                 "Material",
                 (&named, sheet.as_ref()),
                 (numbers.as_deref(), None),
-                |_| {},
+                |ui| {
+                    // What only the person can set, on the cutter's panel.
+                    let Some(line) = &c.panel else { return };
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(line).color(t.text_dim))
+                            .wrap()
+                            .selectable(false),
+                    );
+                    let (title, text) = flatcraft_engine::materials::panel_card(line);
+                    card(&r, title, text, None, false);
+                },
             );
             match &c.tool {
                 ToolLine::Pen { name } => {
@@ -1332,6 +1352,8 @@ pub(crate) fn body(
                         |_| {},
                     );
                 }
+                // A blade with neither a name nor a cap to turn: nothing to say.
+                ToolLine::Blade { .. } if !c.names_tool => {}
                 ToolLine::Blade { setting, name } => {
                     let value = blade_line(name.as_deref(), setting.as_deref());
                     // A named blade without a cap has none to turn.
@@ -1583,6 +1605,9 @@ impl super::FlatCraftApp {
         let job = runner.frozen(open.job)?;
         if job.again.is_some() {
             return Some(r::AGAIN_WHY);
+        }
+        if job.is_joined() {
+            return Some(r::JOINED_WHY);
         }
         if job.origin == Origin::Agent {
             return Some(r::AGENT_JOB_WHY);
@@ -1841,6 +1866,10 @@ impl super::FlatCraftApp {
             let job_saving = runner.is_saving(job) || self.saver.saving_for(job);
             let saver_busy = self.saver.busy() && !self.saver.saving_for(job);
             let mark = self.card_mark(&runner, job);
+            let blade = runner
+                .frozen(job)
+                .and_then(|j| super::lock(&self.session).blade_of_job(&j));
+            self.ui.start_check.cards[i].blade = blade;
             // The design may have changed or been saved since the card was
             // built (the person went to edit it): the save area follows,
             // and keeps what the person typed while it offers the same.
@@ -2060,6 +2089,12 @@ impl super::FlatCraftApp {
         reason: &CheckReason,
         lines: &[String],
     ) {
+        // Asked now: the card can be of a frame long ago, when a save ends
+        // away from Jobs.
+        let asked = runner.frozen(job).filter(|frozen| {
+            let blade = super::lock(&self.session).blade_of_job(frozen);
+            matches!(blade, Some(BladeOfJob::NotKnown { .. }))
+        });
         let started = if lines.is_empty() {
             runner.start_if(job, number, step_index, reason, Origin::User, false)
         } else {
@@ -2068,7 +2103,12 @@ impl super::FlatCraftApp {
         match started {
             // Gone at once: no second press reaches it before the next
             // look at the runner.
-            Ok(()) => self.ui.start_check.cards.retain(|c| c.job != job),
+            Ok(()) => {
+                self.ui.start_check.cards.retain(|c| c.job != job);
+                if let Some(frozen) = asked {
+                    self.blade_passed_by(&frozen.machine);
+                }
+            }
             // The job waits at another check than the one shown: show that
             // one, with its quiet moment.
             Err(CommandError::Refused(why)) if why == OTHER_CHECK => {

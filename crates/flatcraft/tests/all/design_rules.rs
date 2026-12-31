@@ -1661,6 +1661,8 @@ fn no_shared_name_is_only_for_a_knife() {
             || is("flatcraft-engine/src/journal.rs", "name: \"Cut\".into(),")
             // The legend row of the cuts in the plan of a design.
             || is("ui/cut.rs", "\"Cut\",")
+            // An earlier job with a blade step; one of a pen says "Drawn".
+            || is("earlier/pick.rs", "pub const CUT: &str = \"Cut\";")
             || is("ui/machines_panel.rs", "Some(Tool::Blade) => \"Cutting\",")
     });
     assert!(bad.is_empty(), "names only for a knife: {bad:#?}");

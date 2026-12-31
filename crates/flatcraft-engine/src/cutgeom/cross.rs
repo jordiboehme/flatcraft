@@ -42,7 +42,8 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape};
 
 use super::{
     Contour, CutGeometry, CutPiece, MIN_TOLERANCE_MM, PieceFacts, boolean, chain_once, fill_rule,
-    hairline_mm, is_finite, mean_width, outline_style, outlined_area, placed_width, ring, subpaths,
+    for_overlay, hairline_mm, is_finite, mean_width, outline_style, outlined_area, placed_width,
+    ring, subpaths,
 };
 use crate::job::JobObject;
 
@@ -105,7 +106,15 @@ pub(crate) fn painted(
     let options = &super::for_knife(options, min_width);
     let placed = affine * &path.path;
     let mut out = Painted::default();
-    if !flatcraft_core::geometry::has_segments(&placed) {
+    let paint = path.paint;
+    let style = options
+        .mode
+        .cuts_outlines()
+        .then(|| outline_style(paint, options, affine))
+        .flatten();
+    // A closed line without any segment (`M x y Z`) still shows as a dot
+    // when the ends of its stroke are round or square.
+    if style.is_none() && !flatcraft_core::geometry::has_segments(&placed) {
         return out;
     }
     if !is_finite(&placed) {
@@ -113,12 +122,10 @@ pub(crate) fn painted(
         out.lines.push(placed);
         return out;
     }
-    let paint = path.paint;
-    let style = options
-        .mode
-        .cuts_outlines()
-        .then(|| outline_style(paint, options, affine))
-        .flatten();
+    let placed = match (paint.fill, &style) {
+        (None, None) => placed,
+        _ => super::with_places(placed),
+    };
     match (paint.fill, style) {
         (None, None) => out.lines.push(placed),
         (Some(rule), None) => {
@@ -751,7 +758,10 @@ pub(super) fn clip_piece(piece: &CutPiece, cover: &[Contour], tol: f64) -> (Vec<
         invert: true,
         boundary_included: true,
     };
-    let cover = cover.to_vec();
+    let (lines, cover) = (
+        for_overlay(&lines).into_owned(),
+        for_overlay(cover).into_owned(),
+    );
     let clipped: Vec<Contour> = lines.clip_by_as::<i64>(&cover, OverlayFill::NonZero, rule);
     // A part that runs along the edge of the cover within the join
     // tolerance, just outside it, is that edge too: the shape in front
@@ -975,12 +985,12 @@ impl BoxGrid {
 /// True if the painted areas `a` and `b` overlap with an area larger than
 /// the tolerance squared.
 fn areas_overlap(a: &[Contour], b: &[Contour], tol: f64) -> bool {
+    let (a, b) = (for_overlay(a).into_owned(), for_overlay(b).into_owned());
     if a.is_empty() || b.is_empty() {
         return false;
     }
     let mut options = OverlayOptions::<f64>::default();
     options.min_output_area = tol * tol;
-    let (a, b) = (a.to_vec(), b.to_vec());
     !FloatOverlay::with_subj_and_clip_custom(&a, &b, options, Solver::default())
         .overlay(OverlayRule::Intersect, OverlayFill::NonZero)
         .is_empty()
@@ -990,12 +1000,12 @@ fn areas_overlap(a: &[Contour], b: &[Contour], tol: f64) -> bool {
 /// Areas that only touch along an edge or at a point share no area and do
 /// not count.
 fn areas_meet(a: &[Contour], b: &[Contour]) -> bool {
+    let (a, b) = (for_overlay(a).into_owned(), for_overlay(b).into_owned());
     if a.is_empty() || b.is_empty() {
         return false;
     }
     let mut options = OverlayOptions::<f64>::default();
     options.min_output_area = 0.0;
-    let (a, b) = (a.to_vec(), b.to_vec());
     !FloatOverlay::with_subj_and_clip_custom(&a, &b, options, Solver::default())
         .overlay(OverlayRule::Intersect, OverlayFill::NonZero)
         .is_empty()
@@ -1298,7 +1308,10 @@ fn uncovered(own: &[Contour], cover: &[Contour], tol: f64) -> Vec<Vec<Contour>> 
     }
     let mut options = OverlayOptions::<f64>::default();
     options.min_output_area = tol * tol;
-    let (own, cover) = (own.to_vec(), cover.to_vec());
+    let (own, cover) = (
+        for_overlay(own).into_owned(),
+        for_overlay(cover).into_owned(),
+    );
     let rule = if cover.is_empty() {
         OverlayRule::Subject
     } else {
@@ -1348,6 +1361,25 @@ pub(crate) mod tests {
         /// How many boxes the grids of the cross-object pass tested on
         /// this thread.
         pub(crate) static BOX_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_point_that_is_no_number_stops_nothing_here() {
+        let bad = crate::cutgeom::tests::with_bad_points();
+        assert!(areas_overlap(&bad, &bad, 0.01) && areas_meet(&bad, &bad));
+        assert_eq!(uncovered(&bad, &[], 0.01).len(), 3);
+        assert!(uncovered(&bad, &bad, 0.01).is_empty());
+        let mut path = kurbo::BezPath::new();
+        path.move_to((-5.0, 5.0));
+        path.line_to((f64::NAN, 5.0));
+        path.line_to((15.0, 5.0));
+        let piece = CutPiece {
+            source: None,
+            label: None,
+            path,
+            dash: false,
+        };
+        clip_piece(&piece, &bad, 0.01);
     }
 
     /// `areas_meet` counts shared area only: squares that touch along an

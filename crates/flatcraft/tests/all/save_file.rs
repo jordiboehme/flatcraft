@@ -49,9 +49,16 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
         .unwrap()
 }
 
+/// [`unsaid_shop`], where the question about the blade was put away.
+fn shop(dir: &tempfile::TempDir, preset: &str, name: &str) -> (SharedSession, MachineId) {
+    let (s, m) = unsaid_shop(dir, preset, name);
+    s.lock().unwrap().leave_blade_question(&m).unwrap();
+    (s, m)
+}
+
 /// A design with a square in step 1 that goes to a new machine of
 /// `preset` named `name`, with values of the step's own.
-fn shop(dir: &tempfile::TempDir, preset: &str, name: &str) -> (SharedSession, MachineId) {
+fn unsaid_shop(dir: &tempfile::TempDir, preset: &str, name: &str) -> (SharedSession, MachineId) {
     let s = session(dir);
     let m = add_machine(&s, preset, name, None);
     run(&s, "job.set_plotter", json!({ "id": preset }));
@@ -169,6 +176,67 @@ fn the_item_saves_what_send_sends() {
     h.run_plan();
     assert_eq!(*shown.0.lock().unwrap(), [to]);
     assert_eq!(toasts(&h).len(), 1, "the note stays");
+}
+
+/// The first file cut with a blade nobody named says which offset it has and
+/// counts as an answer, like a file of File Output.
+#[test]
+fn a_file_with_an_unknown_blade_says_so_once() {
+    let line =
+        "Made with the blade offset of the preset, 0.23 mm. Another blade may need another offset.";
+    let answered = |s: &SharedSession, m: &MachineId| {
+        let g = s.lock().unwrap();
+        g.machines.get(m).unwrap().remembered.blade_answered
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (s, m) = unsaid_shop(&dir, JINKA, "Jinka");
+    let to = folder(&dir, "stick");
+    let files = ["one.plt", "two.plt", "old.plt"].map(|n| to.join(n));
+    let (mut h, _, shown) = window(&dir, &s, files.to_vec());
+    assert!(!answered(&s, &m));
+    save(&mut h);
+    h.run_plan();
+    assert_eq!(toasts(&h), [format!("{SAVED}\none.plt\n{line}")]);
+    assert!(answered(&s, &m));
+    // The file is still one click away, beside the way to the blade.
+    let show = flatcraft::ui::files::reveal_label();
+    h.get_by_role_and_label(Role::Button, show).click();
+    h.run_plan();
+    assert_eq!(*shown.0.lock().unwrap(), files[..1]);
+    h.get_by_role_and_label(Role::Button, "Set the blade...")
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Machines);
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&m));
+    // The next one has nothing to say.
+    app_mut(&mut h).ui.toasts.clear();
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    save(&mut h);
+    assert_eq!(toasts(&h), [format!("{SAVED}\ntwo.plt")]);
+
+    // An older job keeps its bytes, so its file says nothing of the preset of
+    // now, and it answers nothing.
+    s.lock().unwrap().ask_blade_again(&m).unwrap();
+    app_mut(&mut h).ui.toasts.clear();
+    let entry = newest(&dir);
+    pick(&mut h, &entry, None);
+    wait_until(&mut h, |a| {
+        a.ui.jobs
+            .picked_row()
+            .is_none_or(|r| r.can_run != CanRun::Yes)
+    });
+    h.run_plan();
+    let name = app(&h).ui.jobs.picked_row().unwrap().name.clone();
+    open_run_menu(&mut h, &name);
+    h.get_by_role_and_label(Role::Button, &under(&name)).click();
+    h.step();
+    wait_until(&mut h, |a| a.file_save.busy() || log(&dir) < 3);
+    assert!(files[2].exists());
+    let all = toasts(&h);
+    assert!(all.iter().all(|t| !t.contains("blade offset")), "{all:?}");
+    assert!(!answered(&s, &m));
 }
 
 #[test]
@@ -458,9 +526,10 @@ fn the_card_says_what_is_known_about_the_stick() {
         h.get_by_role_and_label(Role::Button, ITEM).hover();
         h.run_plan();
         let card = match added {
-            Some(x) => format!("{CARD} {x}"),
+            Some(x) => flatcraft::ui::groups::with_note(CARD, &format!(" {x}")),
             None => CARD.to_string(),
         };
+        let card = flatcraft::ui::groups::full(&card);
         assert!(h.query_by_label(&card).is_some(), "{preset}: {card}");
     }
 }
@@ -1092,6 +1161,32 @@ fn an_older_job_keeps_its_bytes_through_the_window() {
     h.step();
     wait_until(&mut h, |a| a.file_save.busy());
     assert_eq!(std::fs::read(&to[1]).unwrap(), then);
+}
+
+/// A design that was not kept is no reason to think the job is lost: the
+/// note says which of the two it is.
+#[test]
+fn a_design_that_was_not_kept_is_said_after_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let stick = folder(&dir, "stick");
+    let to = [stick.join("then.plt"), stick.join("again.plt")];
+    let (mut h, ..) = window(&dir, &s, to.to_vec());
+    save(&mut h);
+    let entry = newest(&dir);
+    let design = flatcraft_engine::jobs::stored::design_path(dir.path(), &entry).unwrap();
+    std::fs::write(design, b"junk").unwrap();
+    app_mut(&mut h).ui.toasts.clear();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).save_old_job_now(&ctx, entry, None);
+    h.step();
+    wait_until(&mut h, |a| a.file_save.busy());
+    let said = toasts(&h).join("\n");
+    assert!(
+        said.contains("The design of this job could not be kept"),
+        "{said}"
+    );
+    assert!(!said.contains("to run this job again"), "{said}");
 }
 
 #[test]

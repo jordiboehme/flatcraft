@@ -181,7 +181,11 @@ pub(crate) fn free_spot(
     page: kurbo::Vec2,
 ) -> Result<Point, CommandError> {
     let input = crate::job::JobInput::of(s)?;
-    let taken = input.taken_boxes();
+    let mut taken = input.taken_boxes();
+    // The new pattern goes into the active step.
+    let earlier = crate::earlier::around::Around::of(s, s.doc()).ready()?;
+    let step = s.doc().document.active_step();
+    taken.extend(earlier.of_step(step, crate::troubleshoot::FREE_SPOT_GAP_MM));
     crate::troubleshoot::free_spot_for(&input.plotter, &input.job, &taken, page).ok_or_else(|| {
         let what = if pattern.tests.len() == 1 && pattern.tests.contains(&PatternTest::Peel) {
             "the peel test"

@@ -15,12 +15,14 @@ pub mod basic_shape;
 pub mod blocks;
 pub mod bridge;
 pub mod font_picker;
+mod hand_picker;
 pub mod handwriting;
 pub mod hide;
 pub mod job;
 pub mod object;
 pub mod offset;
 pub mod pattern;
+pub(crate) mod picker;
 pub mod shape;
 pub mod text;
 pub mod tool_card;
@@ -31,6 +33,7 @@ use super::Action;
 use super::metrics;
 use super::prepare::{PrepareState, Snapshot};
 use super::rails::{Dot, SidePanel};
+use super::settings_handwriting::Env;
 use super::theme::Tokens;
 
 /// What the inspector shows. UI state only: no undo step, never saved.
@@ -49,6 +52,7 @@ pub const KNOWN_TIPS: &[&str] = &[
     super::materials::TEST_CUT_TIP,
     super::recall::LAST_GOOD_TIP,
     super::machines::tools::ANGLE_TIP,
+    flatcraft_engine::machine_tools::BLADE_TIP,
 ];
 
 /// Whether the Job panel shows over a selection (the job line is "open").
@@ -93,10 +97,12 @@ pub fn shows_objects(st: &PrepareState, snap: &Snapshot) -> bool {
 /// The inspector: the job line with the panel's fold button, then the
 /// heading and the sections in a scroll area: the object inspector with a
 /// selection, else the Job panel. Each keeps its own scroll position.
-pub fn show(
+/// `hands` has the samples of the hands to pick from.
+pub(super) fn show(
     ui: &mut Ui,
     st: &mut PrepareState,
     snap: &Snapshot,
+    hands: &mut Env<'_>,
     dot: Dot,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -153,7 +159,7 @@ pub fn show(
         job::go_to_prepare(ui, w, t, actions);
         ui.add_space(metrics::SPACE_8);
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            scroll(ui, st, snap, t, actions, objects, pad);
+            scroll(ui, st, snap, hands, t, actions, objects, pad);
         });
     });
 }
@@ -165,6 +171,7 @@ fn scroll(
     ui: &mut Ui,
     st: &mut PrepareState,
     snap: &Snapshot,
+    hands: &mut Env<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
     objects: bool,
@@ -191,7 +198,7 @@ fn scroll(
             ui.set_max_width((ui.available_width() - pad).max(0.0));
             blocks::panel_spacing(ui);
             if objects {
-                object::panel(ui, st, snap, t, actions);
+                object::panel(ui, st, snap, hands, t, actions);
             } else {
                 let (line, card) = job_subtitle(st, snap);
                 blocks::heading(ui, "Job", line, card);
@@ -201,7 +208,7 @@ fn scroll(
                     bridge::new_bridges(ui, snap, actions);
                 }
                 // A new handwriting that waits at its marker comes first.
-                handwriting::section(ui, st, snap, t, actions);
+                handwriting::section(ui, st, snap, hands, t, actions);
                 job::panel(ui, st, snap, t, actions);
             }
             // Room under the last row, so it scrolls clear of Go to Prepare.

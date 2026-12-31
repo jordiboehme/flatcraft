@@ -22,6 +22,7 @@ flatcraft-engine/src/job.rs | pub cut_enabled: bool, | 1 | The JobObject field: 
 flatcraft-engine/src/job.rs | cut_enabled: crate::offset::links::is_cut(o, &left), | 1 | The JobObject derivation from object_is_cut's rule.
 flatcraft-engine/src/job.rs | && self.cut_enabled == other.cut_enabled | 1 | JobObject's PartialEq compares the derived value.
 flatcraft-engine/src/job.rs | if !o.cut_enabled { | 1 | The skipped warning reads the derived JobObject value, after the greyed case.
+flatcraft-engine/src/job.rs | let is_cut = o.visible && o.cut_enabled && !o.cut_alone && o.overflow_of.is_none(); | 1 | The pieces of a packed sheet before its plan (jobs/draft.rs): reads the derived JobObject value, as the plan does.
 flatcraft-engine/src/cutgeom.rs | cut_enabled: bool, | 1 | The cut geometry cache's Flags field, copied from a JobObject.
 flatcraft-engine/src/cutgeom.rs | cut_enabled: o.cut_enabled, | 1 | The cut geometry cache key reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | o.cut.mode == CutMode::MergedOutline && o.visible && o.cut_enabled | 1 | Merged outline welds only cut objects: reads the derived JobObject value.
@@ -30,6 +31,7 @@ flatcraft-engine/src/jobs/state.rs | .filter(|o| o.cut_enabled) | 1 | The shapes
 flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.visible && b.cut_enabled) || a.keep != b.keep { | 1 | would_weld reads the derived JobObject values.
 flatcraft-engine/src/export/mod.rs | if is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) { | 1 | is_exported gets the derived JobObject value (and greyed_by or overflow_of on its own).
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
+flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled && !crate::bridge::is_bridge(o)) | 1 | Whether a mirror in place moves a pair: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | .filter(|o| o.cut_enabled && !crate::bridge::is_bridge(o)) | 1 | The steps with something to cut, for the pair hints: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | doc.objects[2].cut_enabled = false; | 1 | A test sets the switch, to compare the hints' steps with a send's.
 flatcraft-engine/src/report.rs | && (limits.largest.is_none() || o.cut_enabled) | 1 | Too large for the roll: only for what is cut; reads the derived JobObject value.
@@ -52,7 +54,7 @@ flatcraft/src/ui/rails.rs | let skipped = snap.objects.iter().filter(|o| !o.cut_
 flatcraft/src/ui/app_bar.rs | cut_enabled: o.cut_enabled, | 1 | Export's dimming reads the person's switch (the box overrides it), greyed apart.
 flatcraft/src/ui/export_dialog.rs | pub cut_enabled: bool, | 1 | Exportable holds the person's switch, which "Include objects that are not cut" overrides.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: o.cut_enabled, | 1 | Exportable::of copies the person's switch; greyed comes on its own.
-flatcraft/src/ui/export_dialog.rs | o.cut_enabled, | 1 | why_nothing calls the engine's is_exported with the switch and greyed or overflow apart, as export collects.
+flatcraft/src/ui/export_dialog.rs | self.cut_enabled, | 1 | Exportable::exported calls the engine's is_exported with the switch and greyed or overflow apart, as export collects.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: true, | 1 | Unit test of why_nothing builds an Exportable that does not fit its Auto-arrange group.
 flatcraft/src/ui/export_dialog.rs | self.visible && !self.cut_enabled && !self.greyed | 1 | Set to Skip cutting by the person, not greyed: the box would export it.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: c, | 1 | Unit test of why_nothing builds an Exportable.
@@ -73,3 +75,4 @@ flatcraft-engine/src/sheet.rs | == (b.id, b.visible, b.cut_enabled, b.cut_alone,
 flatcraft-engine/src/sheet.rs | .any(|o| o.cut_enabled && o.bridge.is_none()) | 1 | Whether a job runs the step, as jobs/freeze.rs: reads the derived JobObject value.
 flatcraft-engine/src/sheet.rs | o.visible && o.cut_enabled && !o.cut_alone | 1 | Tells what this job cuts from what it leaves out on the sheet: reads the derived JobObject value.
 flatcraft-engine/src/sheet.rs | alone.cut_enabled = true; | 1 | A copy of an object the job leaves out: its lines are where it may be cut already.
+flatcraft-engine/src/cut_list/take.rs | o.cut_enabled = false; | 2 | A cut list entry sets the switch in its own copy, so that what only covers or feeds an outline stays uncut.

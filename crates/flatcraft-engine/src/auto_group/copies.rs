@@ -19,6 +19,7 @@ use super::pass::{self, Prepared, Unit, touches, zone};
 use crate::commands::object::copy_unit_in;
 use crate::commands::{normalize_deg, placed_bounds_or_center};
 use crate::cutgeom::Knife;
+use crate::earlier::around::Around;
 use crate::offset::links::remap_copies;
 use crate::placement::AUTO_TURN_DEG;
 
@@ -243,8 +244,15 @@ pub fn badge(plan: &CopyPlan) -> String {
 /// The input of the window's frame tool for a new Auto-copy group of
 /// `source` (an object or a plain group): the source's one layout member
 /// and, as obstacles, every visible object but the source's objects and
-/// outlines of them. `None` when the source is hidden or has no box.
-pub fn prepare_source(doc: &Document, source: ObjectId, knife: Knife) -> Option<Prepared> {
+/// outlines of them, and `earlier` cuts, `spacing_mm` away. `None` when the
+/// source is hidden or has no box.
+pub fn prepare_source(
+    doc: &Document,
+    source: ObjectId,
+    knife: Knife,
+    earlier: &Around,
+    spacing_mm: f64,
+) -> Option<Prepared> {
     let objects = doc.tree().leaves_of(source);
     let unit = Unit {
         key: source,
@@ -252,10 +260,13 @@ pub fn prepare_source(doc: &Document, source: ObjectId, knife: Knife) -> Option<
         objects: objects.clone(),
     };
     let member = pass::member(doc, &unit, false, knife)?;
+    let earlier = earlier.obstacles_for(doc, &objects, spacing_mm);
     let inside: BTreeSet<ObjectId> = objects.into_iter().collect();
+    let mut obstacles = pass::obstacles_except(doc, &inside, knife, None);
+    obstacles.extend(earlier);
     Some(Prepared {
         members: vec![member],
-        obstacles: pass::obstacles_except(doc, &inside, knife, None),
+        obstacles,
     })
 }
 
@@ -392,7 +403,7 @@ pub(crate) struct Synced {
     /// True when it removed or added copies (the tree changed).
     pub changed: bool,
     /// The obstacles near the frame, when the count search looked for them
-    /// (empty when Arrange around others is off): the arrange that follows
+    /// (only earlier cuts when Arrange around others is off): the arrange that follows
     /// uses them, since the copies made or removed are none of them.
     pub obstacles: Option<Vec<Rect>>,
 }
@@ -412,6 +423,7 @@ pub(crate) fn sync_count(
     tree: &Tree,
     units: &[Unit],
     knife: Knife,
+    earlier: &Around,
 ) -> Synced {
     let mut done = Synced {
         removed: Vec::new(),
@@ -434,12 +446,13 @@ pub(crate) fn sync_count(
             let Some(a) = doc.group_node(g).and_then(|n| n.auto_arrange.as_ref()) else {
                 return done;
             };
-            let near = if a.around_others {
+            let mut near = if a.around_others {
                 let inside: BTreeSet<ObjectId> = tree.leaves_of(g).into_iter().collect();
                 pass::obstacles_except(doc, &inside, knife, Some(zone(a)))
             } else {
                 Vec::new()
             };
+            near.extend(earlier.of_group(doc, tree, g));
             let count = fill(a, &member, &near).count;
             done.obstacles = Some(near);
             count

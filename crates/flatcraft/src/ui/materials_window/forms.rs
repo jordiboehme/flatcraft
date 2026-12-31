@@ -818,7 +818,7 @@ fn material_form(
                 .map_or(text::FORM_TYPE_PICK, |(_, n)| n.as_str())
                 .to_string();
             let type_hint = if f.editing.is_some() && !f.own_type {
-                format!("{} {}", materials::PICK_A_TYPE, text::FORM_TYPE_EDIT_HINT)
+                format!("{}\n{}", text::FORM_TYPE_EDIT_HINT, materials::PICK_A_TYPE)
             } else {
                 materials::PICK_A_TYPE.to_string()
             };
@@ -868,7 +868,7 @@ fn facts_fields(ui: &mut Ui, now: &mut FactFields, steady_why: Option<&str>) {
     } else {
         (text::FORM_THICKNESS, text::THICKNESS_COL_HINT)
     };
-    let hint = format!("{hint} {}", text::FORM_MEASURE_HINT);
+    let hint = crate::ui::groups::with_more(hint, text::FORM_MEASURE_HINT);
     text_field(ui, name, &hint, &mut now.measure, None);
     tick(
         ui,

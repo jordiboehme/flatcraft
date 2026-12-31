@@ -13,10 +13,15 @@ use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
 use super::state::{
-    Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
+    Bounds, Design, DesignSlot, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay,
+    StepShape, ToolLine,
 };
 use crate::commands::{effective_media, profile_error};
+use crate::cut_list::take;
 use crate::cutgeom::Knife;
+use crate::destination::Destination;
+use crate::earlier::ahead::Ahead;
+use crate::earlier::around::sheets_of_job;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
@@ -52,6 +57,33 @@ pub(crate) fn holds_a_cut(
     doc.objects
         .iter()
         .any(|o| o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, left))
+}
+
+/// How a whole document lies on a machine.
+pub(super) struct Lies {
+    pub facts: crate::mirror::MirrorFacts,
+    /// The preset of the whole job.
+    pub placing: PlotterProfile,
+    pub place: crate::start::CutPlace,
+}
+
+/// Where `machine` with the preset `profile` cuts the whole document `doc`.
+pub(super) fn lies(
+    s: &Session,
+    doc: &Document,
+    profile: &PlotterProfile,
+    machine: &Machine,
+    knife: Knife,
+) -> Lies {
+    let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+    let placing = s.plotter_of_job(doc, profile, Some(&machine.id));
+    let gap = s.prefs.roll_start_gap();
+    let place = crate::start::cut_place(doc, &facts, &placing, knife, gap);
+    Lies {
+        facts,
+        placing,
+        place,
+    }
 }
 
 /// The open document `doc_id` of `s` frozen as a job for `machine`: one
@@ -112,11 +144,13 @@ pub fn freeze(
     // before a one-off send narrows it, so a recut of a part lands where
     // the whole cut puts it. An export is written as Layout has it: the
     // other app mirrors it.
-    let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
+    let Lies {
+        facts,
+        placing,
+        place,
+    } = lies(s, &doc, &profile, machine, knife);
     let export = matches!(profile.protocol, Protocol::Export { .. });
     let gap = s.prefs.roll_start_gap();
-    let placing = s.plotter_of_job(&doc, &profile, Some(&machine.id));
-    let place = crate::start::cut_place(&doc, &facts, &placing, knife, gap);
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where
@@ -225,6 +259,15 @@ pub fn freeze(
         Sheet::of(around).with_runs(runs)
     });
     let offsets = s.offsets_of_steps(&st.document, &profile, Some(&machine.id));
+    let to = Destination {
+        machine: Some(machine.clone()),
+        plotter: profile.clone(),
+    };
+    let sheets = sheets_of_job(s, st, to.clone());
+    let mut no_go = sheets.no_go(s);
+    if let Some(named) = &s.earlier_call {
+        no_go = no_go.and(named.no_go(&st.document, to.clone()));
+    }
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -264,6 +307,7 @@ pub fn freeze(
             .with_mirror(facts.clone())
             .ending(end)
             .with_offsets_of(&offsets)
+            .keeping_off(&no_go)
             .in_job_on(&placing);
         // The start check's drawing shows the design the right way round,
         // at its place on the roll.
@@ -318,18 +362,15 @@ pub fn freeze(
                         len
                     })
                     .sum();
+                let (speed, force, passes) = crate::materials::values_of_cut(step, &material);
                 let summary = JobSummary {
                     toolpaths: shapes.len(),
                     cut_mm,
                     travel_mm: 0.0,
                     warnings: Vec::new(),
-                    speed: step.speed.unwrap_or(material.speed),
-                    force: step.force.unwrap_or(material.force),
-                    passes: if input.pen() {
-                        1
-                    } else {
-                        step.passes.unwrap_or(material.passes)
-                    },
+                    speed,
+                    force,
+                    passes,
                 };
                 layers.push(ExportLayer {
                     name: layer_name(i + 1, &step.name),
@@ -428,6 +469,7 @@ pub fn freeze(
             offset_mm: tool.offset_mm,
             values_note: notes.values,
             tool_note: notes.tool,
+            panel: s.panel_line_of(step, &profile),
             pen_values: notes.pen_values,
             blade_cut_m: None,
             payload,
@@ -463,6 +505,8 @@ pub fn freeze(
     }
     let blade_cut_m = age_for_the_job(&log, machine, &steps);
     let previous = previous_setup(s, machine, &profile);
+    let as_cut = (&doc, place.flip.as_ref(), knife);
+    let earlier = Ahead::of_design(s, st, to, &sheets, as_cut, &steps);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
         name: if only.is_some() {
@@ -501,6 +545,13 @@ pub fn freeze(
         part_of_a_job: part && place.start.is_some(),
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
         goes_back: same_place_again && !part,
+        earlier,
+        designs: Vec::new(),
+        design: DesignSlot::new(Design::Frozen {
+            document: Arc::new(take::as_saved(s, st)),
+            only: only.map(|ids| Arc::new(ids.clone())),
+            plotter_name: take::plotter_name(s, &st.document),
+        }),
     })
 }
 
@@ -913,6 +964,8 @@ pub fn freeze_built(
         result.calibration.is_none() && crate::roll::same_place_again(&profile, media, &doc.job);
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
+    // A calibration series cuts its own tiles, not the document.
+    let design = (result.calibration.is_none()).then(|| take::as_saved(s, st));
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {
@@ -948,6 +1001,7 @@ pub fn freeze_built(
         offset_mm: tool.offset_mm,
         values_note: notes.values,
         tool_note: notes.tool,
+        panel: s.panel_line_of(&step, &profile),
         pen_values: notes.pen_values,
         blade_cut_m: None,
         source,
@@ -1010,6 +1064,15 @@ pub fn freeze_built(
         part_of_a_job: false,
         without_a_test,
         goes_back,
+        earlier: Ahead::default(),
+        designs: Vec::new(),
+        design: design.map_or_else(DesignSlot::default, |document| {
+            DesignSlot::new(Design::Frozen {
+                document: Arc::new(document),
+                only: None,
+                plotter_name: take::plotter_name(s, &st.document),
+            })
+        }),
     })
 }
 

@@ -32,9 +32,13 @@ fn view(id: u64, state: JobState) -> JobView {
         thumbnail: Arc::new(Vec::new()),
         entry_id: format!("e-{id}"),
         again_of: None,
+        designs: Vec::new(),
+        warnings: Vec::new(),
         cut_log_entry: None,
         cut_log_error: None,
+        not_ticked: None,
         not_stored: None,
+        design_not_kept: None,
         pause_refused: None,
         usb: false,
         ended_at: ended.then(|| "2026-12-20T11:00:00Z".to_string()),
@@ -196,6 +200,19 @@ fn to_jobs(h: &mut AppHarness) {
     h.run_plan();
 }
 
+/// Clicks the `nth` row called `name`, scrolled into view first: the cut
+/// list stands above the jobs.
+fn click_row(h: &mut AppHarness, name: &str, nth: usize) {
+    let find = |h: &AppHarness| {
+        let mut rows = h.query_all_by_role_and_label(Role::ListItem, name);
+        rows.nth(nth).map(|n| n.scroll_to_me())
+    };
+    find(h).unwrap_or_else(|| panic!("no row {nth} of {name}"));
+    h.run_plan();
+    let mut rows = h.query_all_by_role_and_label(Role::ListItem, name);
+    rows.nth(nth).unwrap().click();
+}
+
 /// A window with a 40 x 30 mm rectangle on the test machine: the person
 /// sent it, its start check waits as a card, and Jobs shows. Hover cards
 /// show at once.
@@ -266,6 +283,7 @@ fn swatches(h: &AppHarness) -> usize {
 /// True when hovering the first row named `label` shows a card with
 /// `text`.
 fn row_card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     let before = h.query_all_by_label_contains(text).count();
@@ -313,6 +331,11 @@ fn a_sent_job_shows_under_now_with_its_swatch_and_size() {
     // The card of the square names the colour, the row has its material.
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.query_all_by_role_and_label(Role::ListItem, "Rect")
+        .last()
+        .unwrap()
+        .scroll_to_me();
+    h.run_plan();
     let square = h
         .query_all_by_role(Role::Image)
         .find(|n| {
@@ -358,10 +381,7 @@ fn the_current_job_is_open_and_the_others_closed() {
         1
     );
     // Picking the second opens it; the first stays open while it waits.
-    h.query_all_by_role_and_label(Role::ListItem, "Rect")
-        .nth(1)
-        .unwrap()
-        .click();
+    click_row(&mut h, "Rect", 1);
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked,
@@ -454,6 +474,8 @@ fn start_check_of(step: usize) -> flatcraft_engine::jobs::state::Check {
         force: 18,
         passes: 1,
         tool: flatcraft_engine::jobs::state::ToolLine::Pen { name: None },
+        panel: None,
+        names_tool: true,
         hand_actions: Vec::new(),
         machine_changes: Vec::new(),
         note: String::new(),
@@ -606,6 +628,51 @@ fn jobs_with_different_tools_count_as_running() {
     runner(&w.s).wait_finished(one);
     w.h.run_plan();
     assert_eq!(label(&w.h), "1 drawing");
+}
+
+/// A click on a dimmed button of a row does nothing: it does not pick the
+/// row under it.
+#[test]
+fn a_dimmed_button_keeps_the_click_from_its_row() {
+    let (mut w, first, second) = running_and_queued();
+    let h = &mut w.h;
+    app_mut(h).ui.jobs.picked = Some(Pick::new(job(first.0), None));
+    h.run_plan();
+    let mut wrong = Vec::new();
+    // The running job is picked, so its caret cannot close it.
+    let caret = panel::caret_name("Square", true);
+    let cancel = panel::action_name(panel::CANCEL, "Square");
+    let stop = panel::action_name(panel::STOP, "Square");
+    let pause = panel::action_name(panel::PAUSE, "Square");
+    for (name, nth, other) in [
+        (&caret, 0, second),
+        (&cancel, 0, second),
+        (&stop, 1, first),
+        (&pause, 1, first),
+    ] {
+        // Another row is picked, but for the caret, which is dimmed only
+        // while its own is.
+        let pick = match name == &caret {
+            true => Pick::new(job(first.0), Some(0)),
+            false => Pick::new(job(other.0), None),
+        };
+        app_mut(h).ui.jobs.picked = Some(pick.clone());
+        h.run_plan();
+        let at = {
+            let button = h
+                .query_all_by_role_and_label(Role::Button, name)
+                .nth(nth)
+                .unwrap();
+            assert!(button.accesskit_node().is_disabled(), "{name}");
+            button.rect().center()
+        };
+        common::click_at(h, at);
+        h.run_plan();
+        if app(h).ui.jobs.picked != Some(pick) {
+            wrong.push(name.clone());
+        }
+    }
+    assert!(wrong.is_empty(), "picked by {wrong:?}");
 }
 
 #[test]
@@ -777,6 +844,8 @@ fn file_entry(id: &str, target: Target) -> CutEntry {
         hpgl_speed: None,
         again_of: None,
         test_cut: false,
+        designs: Vec::new(),
+        reached: None,
         rating: None,
         recipe: None,
         notes: Vec::new(),
@@ -1100,10 +1169,7 @@ fn a_coloured_step_fills_its_shapes() {
     );
     send(&s, &machine);
     h.run_plan();
-    h.query_all_by_role_and_label(Role::ListItem, "Rect")
-        .nth(1)
-        .unwrap()
-        .click();
+    click_row(&mut h, "Rect", 1);
     h.run_plan();
     let frozen = match &app(&h).ui.jobs.rows[1].source {
         Source::Live(f) => Arc::clone(f),
@@ -1327,23 +1393,11 @@ fn a_picked_step_shows_its_own_box_also_after_an_empty_step() {
     let f = live_frozen(&h);
     assert_eq!(f.steps.len(), 2, "the empty step is left out");
     // Open the job and pick its second step row.
-    h.query_all_by_role_and_label(Role::ListItem, "Untitled 1")
-        .next()
-        .unwrap()
-        .click();
+    click_row(&mut h, "Untitled 1", 0);
     h.run_plan();
     // The job's second run is the document's step 3: "Step 2 Step 3".
     let name = format!("Step 2 {}", f.steps[1].step.name);
-    h.query_all_by_role(Role::ListItem)
-        .find(|n| n.accesskit_node().label().is_some_and(|l| l == name))
-        .unwrap_or_else(|| {
-            let rows: Vec<String> = h
-                .query_all_by_role(Role::ListItem)
-                .filter_map(|n| n.accesskit_node().label())
-                .collect();
-            panic!("no row {name} in {rows:?}")
-        })
-        .click();
+    click_row(&mut h, &name, 0);
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked.as_ref().and_then(|p| p.step),
@@ -1561,7 +1615,7 @@ fn bar_buttons_without_a_pick_are_dimmed_and_say_why() {
     );
     assert_eq!(
         JobsGroup::List.card(),
-        "Tidy the list: clear what ended in this session, or open the journal with every job."
+        "Tidies the list: clears what ended in this session, or opens the journal with every job."
     );
     assert_eq!(bar::NOTHING_PICKED, "Pick a job on the right first.");
     assert_eq!(
@@ -3252,7 +3306,7 @@ fn a_folder_wait_has_its_button_under_the_step() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(toasts::PICK_FOLDER_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(toasts::PICK_FOLDER_CARD))
             .next()
             .is_some()
     );
@@ -4181,10 +4235,7 @@ impl flatcraft_engine::jobs::TransportFactory for NoWait {
     }
 
     fn profile_now(&self, machine: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
-        let machines = Machines::read(&self.0).ok()?;
-        let preset = &machines.get(machine)?.profile_id;
-        let profiles = flatcraft_device::ProfileStore::load(&self.0.join("profiles")).ok()?;
-        profiles.plotter(preset).ok()
+        common::held::preset_now(&self.0, machine)
     }
 }
 
@@ -5171,9 +5222,12 @@ fn the_card_says_what_runs_and_what_comes_first() {
     for (knife, lasts) in [
         (
             true,
-            "On a roll it may miss the old lines, as the plotter can start somewhere else by now. To go over the lines twice, set more passes in the step. The start check comes first, so nothing moves yet.",
+            "Nothing moves yet. On a roll it may miss the old lines.\nMakes one more of the same; your open design stays as it is. The start check comes first. On a roll the plotter can start elsewhere: to go over the lines twice, set more passes.",
         ),
-        (false, "It writes a new file and replaces none."),
+        (
+            false,
+            "It writes a new file and replaces none.\nMakes one more of the same; your open design stays as it is.",
+        ),
     ] {
         let (_d, s, mut h, _clock) = two_steps(|a| a);
         let machine = if knife {
@@ -5184,9 +5238,7 @@ fn the_card_says_what_runs_and_what_comes_first() {
         let entry = run_through(&s, &mut h, &machine);
         for (step, what) in [(None, "this job"), (Some(0), "only this step")] {
             pick_entry(&mut h, &entry, step);
-            let card = format!(
-                "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design. {lasts}"
-            );
+            let card = format!("Puts {what} in the line again, as it was sent then. {lasts}");
             let row = run_in_panel(if step.is_none() { "Rect" } else { "Step 1" });
             for button in [ra::RUN_AGAIN, &row] {
                 if !card_says(&mut h, button, &card) {

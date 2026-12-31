@@ -47,7 +47,7 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
 
 /// A user plotter preset `id` that inherits `parent`, with host
 /// compensation at `offset` and a blade of `blade` mm.
-fn host_plotter(config: &Path, id: &str, parent: &str, offset: f64, blade: f64) {
+pub(crate) fn host_plotter(config: &Path, id: &str, parent: &str, offset: f64, blade: f64) {
     let plotters = config.join("plotters");
     std::fs::create_dir_all(&plotters).unwrap();
     std::fs::write(

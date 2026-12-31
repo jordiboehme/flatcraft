@@ -22,7 +22,8 @@ use super::super::auto_group::{MAKE_PLAIN_CARD, MAKE_PLAIN_COPY_CARD, MAKE_PLAIN
 use super::super::calc::{self, Number};
 use super::super::prepare::Snapshot;
 use super::super::settings::set_name;
-use super::super::{Action, auto_group, groups, tools};
+use super::super::theme::Tokens;
+use super::super::{Action, auto_group, fit, groups, offset_preview, tools};
 use super::blocks;
 use super::tool_card;
 
@@ -42,14 +43,21 @@ pub const PACK_ONLY: &str =
 /// Why Allow turning is dimmed in Grid.
 pub const GRID_NO_TURN: &str = "Grid never turns objects: a turned one would make its row taller for nothing. Switch Layout to Pack tight to allow turning.";
 
+/// Why Fit is dimmed in Grid.
+pub const GRID_BY_BOXES: &str =
+    "Grid puts the boxes in rows. Switch Layout to Pack tight to go by the shape.";
+
+/// Why Fit is dimmed in an Auto-copy group.
+pub const COPIES_BY_BOXES: &str = "Auto-copy packs its copies by boxes. Turn this into a normal group and make an Auto-arrange group of it to go by the shape.";
+
 /// The label of the line that says how many objects do not fit.
 pub const OVERFLOW_LABEL: &str = "Left out";
 
 /// The hover card of that line.
-pub const OVERFLOW_CARD: &str = "These objects wait in a row under the frame and are not cut. Make the frame bigger, lower the spacing, or take some objects out of the group.";
+pub const OVERFLOW_CARD: &str = "These objects wait in a row under the frame and are not cut.\nMake the frame bigger, lower the spacing, or take some objects out of the group.";
 
 /// The hover card of that line in the Auto-copy section.
-pub const COPY_OVERFLOW_CARD: &str = "These copies wait in a row under the frame and are not cut. Make the frame bigger, lower the spacing, or lower the count if you set one.";
+pub const COPY_OVERFLOW_CARD: &str = "These copies wait in a row under the frame and are not cut.\nMake the frame bigger, lower the spacing, or lower the count if you set one.";
 
 /// The Auto-copy section's id (its open state is remembered under it).
 pub const COPY_SECTION: &str = "object.auto_copy_section";
@@ -86,11 +94,12 @@ pub const LIMIT_CARD: &str = "500 copies is the most one group makes, so the win
 const COMMAND: &str = "group.auto_arrange";
 
 /// The parameters of the rows, in their order.
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "layout",
     "across",
     "down",
     "spacing_mm",
+    "fit",
     "allow_turning",
     "around_others",
 ];
@@ -294,7 +303,7 @@ fn copy_body(
 /// The labels of the shared rows that sit in the label column (the
 /// switches carry their own).
 fn shared_labels() -> Vec<&'static str> {
-    KEYS[..4].iter().map(|k| row_of(k).0).collect()
+    KEYS[..5].iter().map(|k| row_of(k).0).collect()
 }
 
 /// The overflow line, when `overflow` members do not fit, with the card
@@ -358,7 +367,7 @@ fn shared_rows(
         params["group_id"] = json!(group);
         Action::run(doc_id, command, params)
     };
-    let [layout, across, down, spacing, turning, around] = KEYS.map(row_of);
+    let [layout, across, down, spacing, fit, turning, around] = KEYS.map(row_of);
     let grid = a.layout == Layout::Grid;
     let rows_why = (!grid).then_some(PACK_ONLY);
 
@@ -424,6 +433,19 @@ fn shared_rows(
         actions.push(set(json!({ "spacing_mm": v })));
     }
 
+    let copies = Kind::of(a) == Kind::Copy;
+    let fit_why = match (copies, grid) {
+        (true, _) => Some(COPIES_BY_BOXES),
+        (false, true) => Some(GRID_BY_BOXES),
+        (false, false) => None,
+    };
+    if let Some(f) = fit::row(ui, (fit.0, &fit.1), a.fit, fit_why) {
+        actions.push(set(json!({ "fit": f.key() })));
+    }
+    if let Some(text) = fit_said(snap, group, a) {
+        blocks::note(ui, &text, Tokens::of(ui.visuals()).text_dim);
+    }
+
     let turning_why = grid.then_some(GRID_NO_TURN);
     for ((label, card), key, on, why) in [
         (turning, "allow_turning", a.allow_turning, turning_why),
@@ -432,6 +454,22 @@ fn shared_rows(
         if blocks::switch_row(ui, label, &card, on, why).clicked() && why.is_none() {
             actions.push(set(json!({ key: !on })));
         }
+    }
+}
+
+/// What a group by shape saves, or why it is by boxes all the same.
+fn fit_said(snap: &Snapshot, group: u64, a: &AutoArrange) -> Option<String> {
+    if !a.by_shape() {
+        return None;
+    }
+    if let Some(why) = a.why_boxes {
+        return Some(fit::why_boxes(why).to_string());
+    }
+    let (_, saved) = snap.group_saved.filter(|(of, _)| *of == group)?;
+    match saved {
+        // The line is there from the start, so that nothing jumps.
+        None => Some(offset_preview::WORKING.into()),
+        Some(saved) => saved.as_ref().map(fit::saving),
     }
 }
 

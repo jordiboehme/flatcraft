@@ -8,7 +8,7 @@
 //! out as [`Action`]s that name the document they were made for.
 
 use crate::ui::metrics;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -20,11 +20,13 @@ use flatcraft_core::nodes::Tree;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::{Media, MediaKind, PlotterProfile, PresetInfo};
 use flatcraft_engine::auto_group::copies;
+use flatcraft_engine::by_shape::Saved;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::cutlog::Here;
 use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::JobInput;
+use flatcraft_engine::machine_tools::{BladeQuestion, JOB_RUNS};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::start::{OnRoll, Stay};
 use flatcraft_materials::MaterialProfile;
@@ -240,6 +242,24 @@ pub struct Nudge {
 /// Arrow-key presses closer than this join one undo step.
 pub const NUDGE_BURST: Duration = Duration::from_millis(500);
 
+impl PrepareState {
+    /// Ends the burst of arrow keys once none is held and the last press is
+    /// [`NUDGE_BURST`] ago, and wakes the window for that.
+    pub(crate) fn end_nudge(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(nudge) = &self.nudge else {
+            return;
+        };
+        let held = |i: &egui::InputState| super::help::NUDGE_KEYS.iter().any(|k| i.key_down(*k));
+        if ctx.input(held) {
+            return;
+        }
+        match NUDGE_BURST.checked_sub(now.saturating_duration_since(nudge.last)) {
+            Some(rest) if !rest.is_zero() => ctx.request_repaint_after(rest),
+            _ => self.nudge = None,
+        }
+    }
+}
+
 /// What the last check of linked files found, for one document.
 #[derive(Debug, Clone, Default)]
 pub struct SourceStatus {
@@ -452,6 +472,8 @@ pub struct PrepareState {
     pub snap_matches: Vec<flatcraft_engine::snapping::Match>,
     /// The burst of arrow-key nudges going on, if any.
     pub nudge: Option<Nudge>,
+    /// How many bursts there were; the last one has this number.
+    pub nudges: u64,
     /// A speed typed above the plotter's maximum (and clamped): the speed
     /// field says "These go to eleven." while that clamped value is still
     /// the document's speed override (see [`Eleven`]).
@@ -568,6 +590,12 @@ pub struct PrepareState {
     pub stencil_check: super::stencil_check::StencilCheck,
     /// The Offset card's preview, and its worker.
     pub offset_preview: super::offset_preview::OffsetPreview,
+    /// Arrange once by shape while its card is open, and its worker.
+    pub shape_preview: super::shape_preview::ShapePreview,
+    /// What Arrange once packed by shape last in each open project.
+    pub packed_by_shape: BTreeMap<u64, super::shape_preview::Packed>,
+    /// What the shown group by shape saves.
+    pub group_saving: super::group_saving::GroupSaving,
     /// The handwriting that is written now, and its worker.
     pub handwriting: super::handwriting::HandwritingState,
     /// What the canvas drew last frame (tests).
@@ -619,12 +647,12 @@ pub struct PrepareState {
     /// document and revision: read once per change, not every frame.
     pub elsewhere: Option<(u64, u64, Arc<Elsewhere>)>,
     /// What the frame tool of an Auto-copy group prepared for its source
-    /// when its drag began, for its document, source and revision: each
-    /// frame of the drag only counts the copies again (see
-    /// `Snapshot::copy_badge`).
+    /// when its drag began, for its document, source and revision and the
+    /// bits of the distance between objects: each frame of the drag only
+    /// counts the copies again (see `Snapshot::copy_badge`).
     /// `None` inside when the source has nothing to count (hidden or
     /// without a box), so that is not asked again every frame.
-    pub copy_prepared: Option<(u64, u64, u64, Option<FramePrepared>)>,
+    pub copy_prepared: Option<([u64; 4], Option<FramePrepared>)>,
 }
 
 /// The engine's `pass::Prepared` of a frame resize, shared.
@@ -747,12 +775,11 @@ impl Eleven {
     }
 }
 
-/// The speed the job cuts at: the override, else the material's own.
+/// The speed the step runs at, as the job sends it.
 fn effective_speed(snap: &Snapshot) -> Option<u32> {
-    snap.step()
-        .speed
-        .or(snap.material.as_ref().map(|m| m.speed))
-        .map(u32::from)
+    let step = snap.step();
+    let of = |m| flatcraft_engine::materials::speed_of(step, m);
+    (snap.material.as_ref().map(of).or(step.speed)).map(u32::from)
 }
 
 impl Default for PrepareState {
@@ -788,6 +815,7 @@ impl Default for PrepareState {
             snap_cache: None,
             snap_matches: Vec::new(),
             nudge: None,
+            nudges: 0,
             speed_eleven: None,
             report: None,
             waiting_reports: Default::default(),
@@ -833,6 +861,9 @@ impl Default for PrepareState {
             cut_view: Default::default(),
             stencil_check: Default::default(),
             offset_preview: Default::default(),
+            shape_preview: Default::default(),
+            packed_by_shape: BTreeMap::new(),
+            group_saving: Default::default(),
             handwriting: Default::default(),
             canvas_drawn: Default::default(),
             all_steps_shown: false,
@@ -921,6 +952,8 @@ struct ShapeKey {
     /// The knife's tolerance and narrowest feature, as bits: slivers do
     /// not count for the bounds.
     knife: [u64; 2],
+    /// It has a line style other than cut: then slivers count.
+    styled: bool,
     /// It has shapes to edit, so the counts are built.
     editable: bool,
 }
@@ -937,6 +970,7 @@ impl ShapeKey {
             min_width,
         );
         key.editable = has_shapes(o);
+        key.styled = flatcraft_engine::line_styles::has_any(o);
         key
     }
 
@@ -962,6 +996,7 @@ impl ShapeKey {
                 min_width.tolerance_mm.to_bits(),
                 min_width.min_width_mm.to_bits(),
             ],
+            styled: false,
             editable: false,
         }
     }
@@ -1008,6 +1043,8 @@ pub struct ShapeInput {
     pub min_width: flatcraft_engine::cutgeom::Knife,
     /// The object's shape edits, with the last build.
     pub shapes: Option<flatcraft_core::shapes::ShapeEdits>,
+    /// It has a line style other than cut: the box then holds slivers too.
+    pub styled: bool,
     /// It can have shapes to edit (see `has_shapes`).
     pub editable: bool,
     /// The counts and ring map of the last shape built from the same
@@ -1026,6 +1063,7 @@ impl ShapeInput {
             cut: o.cut,
             min_width,
             shapes: o.shapes.clone(),
+            styled: flatcraft_engine::line_styles::has_any(o),
             editable: has_shapes(o),
             counted: None,
         }
@@ -1034,6 +1072,7 @@ impl ShapeInput {
     fn key(&self) -> ShapeKey {
         ShapeKey {
             editable: self.editable,
+            styled: self.styled,
             ..ShapeKey::placed(
                 &self.geometry,
                 &self.transform,
@@ -1059,6 +1098,10 @@ impl ShapeInput {
         );
         o.frame = self.frame;
         o.shapes = self.shapes.clone();
+        if self.styled {
+            // Which one is no matter to a box.
+            o.line_style = flatcraft_core::line_style::LineStyle::None;
+        }
         o
     }
 }
@@ -1341,10 +1384,8 @@ pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line
             *segments = 0;
             rings
         };
-        kurbo::flatten(
-            path.elements().iter().copied(),
-            DRAW_TOLERANCE_MM,
-            |el| match el {
+        flatcraft_path::flatten::lines(path.elements().iter().copied(), DRAW_TOLERANCE_MM, |el| {
+            match el {
                 kurbo::PathEl::MoveTo(pt) => {
                     if let Some(l) = current.take()
                         && l.points.len() > 1
@@ -1380,8 +1421,8 @@ pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line
                     }
                 }
                 _ => {}
-            },
-        );
+            }
+        });
         if let Some(l) = current
             && l.points.len() > 1
         {
@@ -1505,6 +1546,8 @@ pub struct ObjView {
     pub parent: Option<u64>,
     /// The source bytes, shared with the document. See [`ObjView::same_source`].
     pub source: Arc<[u8]>,
+    /// The page of a PDF source, from 0; 0 for every other source.
+    pub source_page: u32,
     pub shape: Arc<Shape>,
     /// The object's geometry, shared with the document: the canvas tells
     /// by it whether its cut geometry still fits (`cutview`).
@@ -1623,10 +1666,12 @@ impl ObjView {
             .collect()
     }
 
-    /// Same source, as `object.link` compares: the same allocation, else
-    /// the same length and bytes (copies, and two imports of one file).
+    /// Same source, as `object.link` compares: the same page of the same
+    /// allocation, else of the same length and bytes (copies, and two
+    /// imports of one file).
     pub fn same_source(&self, other: &ObjView) -> bool {
-        Arc::ptr_eq(&self.source, &other.source) || *self.source == *other.source
+        self.source_page == other.source_page
+            && (Arc::ptr_eq(&self.source, &other.source) || *self.source == *other.source)
     }
 
     /// The engine's bounds in mat mm, as `document.state` reports them.
@@ -1717,6 +1762,12 @@ pub struct Snapshot {
     /// `Preferences::roll_start_gap()` as bits: part of every key of a
     /// planned cut.
     pub roll_gap: u64,
+    /// The cut list's revision (`CutList::revision`): it says whether the
+    /// list is full.
+    pub cut_list_rev: u64,
+    /// Asks why something cannot go on the cut list
+    /// ([`super::put_on_list::why`]).
+    pub list_check: Arc<super::put_on_list::ListCheck>,
     /// What the canvas's cut geometry is for now (`CutView::is_current`).
     pub cut_key: cutview::GeomKey,
     pub objects: Vec<ObjView>,
@@ -1775,10 +1826,19 @@ pub struct Snapshot {
     /// The blade or pen of the active step: what to pick from and what to
     /// say about it.
     pub tool: super::step_tool::ToolFacts,
+    /// "Which blade is in your ...?", while it is open for the blade of the
+    /// active step, and why its answers wait.
+    pub blade_question: Option<(BladeQuestion, Option<&'static str>)>,
+    /// The steps whose blade has its own offset, by their id, with the
+    /// machine and that blade: the offset in the preset does not count there.
+    pub own_offsets: Vec<(u32, flatcraft_engine::machines::MachineId, String)>,
     /// FlatCraft's suggestion for the same: the Job card's second line,
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
     pub suggestion: Option<flatcraft_materials::suggest::Suggestion>,
+    /// What to set on the panel of a cutter that takes no force from
+    /// FlatCraft, for the active step: a quiet line on the Job card.
+    pub panel: Option<String>,
     /// The type's setting for a product without one, for the
     /// suggestion's card.
     pub type_hint: Option<String>,
@@ -1811,10 +1871,20 @@ pub struct Snapshot {
     pub auto_reload: bool,
     /// The ribbon actions pinned as buttons (preference ids).
     pub ribbon_pins: Vec<String>,
+    /// The distance between objects of the settings, in mm.
+    pub object_distance_mm: f64,
     /// The spacing of the one-click Arrange once, in mm (preferences).
     pub auto_spacing_mm: f64,
     /// Whether the one-click Arrange once may turn objects (preferences).
     pub auto_turning: bool,
+    /// What the one-click Arrange once packs by (preferences).
+    pub auto_fit: flatcraft_core::auto_arrange::Fit,
+    /// By shape put objects so close that the weed boxes around each of them
+    /// run together ([`super::settings::WEED_BOXES_TOGETHER`]).
+    pub weed_boxes_together: bool,
+    /// The Arrange group by shape that is selected whole, and what it saves
+    /// against by boxes; no answer yet while it is worked out.
+    pub group_saved: Option<(u64, Option<Option<Saved>>)>,
     /// The width new bridges get, in mm (preferences, default 2).
     pub bridge_width_mm: f64,
     /// The shape the Shapes button starts: the one used last
@@ -1901,6 +1971,8 @@ pub struct Snapshot {
     pub nothing_cut: HashMap<u64, String>,
     /// Who follows whom: the linked outlines and their sources.
     pub links: OutlineLinks,
+    /// The earlier cuts on the sheet of the design.
+    pub earlier: super::earlier::View,
     /// The object the person is inside, when it is in this document.
     pub inside: Option<InsideView>,
     /// The group the person is in (`canvas::entered`), when the
@@ -1931,12 +2003,15 @@ pub struct Snapshot {
     /// The settings a new handwriting starts with
     /// (`Session::handwriting_defaults`).
     pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
-    /// Whether FlatCraft can write by hand now.
+    /// The hands there are, each with whether it can write
+    /// (`Session::hands`).
+    pub hands: flatcraft_engine::handwriting::hands::Hands,
+    /// Whether FlatCraft can write with the hand used last.
     pub handwriter: flatcraft_engine::handwriting::Ready,
     /// The objects with changed words or settings that are not written.
     pub unwritten: Vec<u64>,
-    /// The object the person has written by hand right now.
-    pub written_now: Option<u64>,
+    /// The objects the person has written by hand right now.
+    pub written_now: Vec<u64>,
     /// Who writes by hand right now, in any document: the window or an
     /// agent. A stopped writing counts until its last line gave up.
     pub busy_by: Option<flatcraft_engine::session::Origin>,
@@ -2543,16 +2618,16 @@ pub fn mat_card(snap: &Snapshot) -> String {
         super::inspector::job::MAT_CARD
     };
     let mut card = if snap.uncalibrated_mat() {
-        format!("{card} {UNCALIBRATED_NOTE}")
+        crate::ui::groups::with_note(card, &format!(" {UNCALIBRATED_NOTE}"))
     } else {
         card.to_string()
     };
     if let Some(r) = snap.roll {
-        card.push(' ');
-        card.push_str(&roll_used_line(match &snap.on_roll {
+        let used = roll_used_line(match &snap.on_roll {
             Some(OnRoll::Fits(start)) => start.used_mm(),
             _ => r.used_length_mm(),
-        }));
+        });
+        card = crate::ui::groups::with_note(&card, &format!(" {used}"));
     }
     card
 }
@@ -2563,7 +2638,7 @@ pub fn roll_used_line(len_mm: f64) -> String {
 }
 
 /// What an uncalibrated mat means, in the mat's card.
-pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe. That is plenty of room for most designs.";
+pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe.";
 
 /// Why Link copies is dimmed for a linked outline.
 pub const OUTLINE_NO_LINK: &str = "An outline follows its original, so it never becomes a linked copy. Select only the originals to link them.";
@@ -2571,7 +2646,7 @@ pub const OUTLINE_NO_LINK: &str = "An outline follows its original, so it never 
 /// The warning when an object reaches into that 5 mm band.
 pub const INSET_BAND_WARNING: &str = "Too close to the edge of an uncalibrated mat";
 /// Its card.
-pub const INSET_BAND_CARD: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid. Something reaches into that strip, which is marked on the mat: move it 5 mm in from the grid's edge. Position and size in the ribbon, or a drag, does it.";
+pub const INSET_BAND_CARD: &str = "Something reaches into the 5 mm strip at the edge of the printed grid. Move it 5 mm in from the grid's edge.\nThis mat is not calibrated yet, so FlatCraft keeps every cut out of that strip, which is marked on the mat. Position and size in the ribbon, or a drag, moves it.";
 
 /// The mat `m` as the canvas draws it, in app mm (0,0 the grid's 0,0).
 pub fn media_rect(m: &Media) -> kurbo::Rect {
@@ -2717,8 +2792,8 @@ fn recall_now(
         step_id: step.id.0,
         name: step.name.clone(),
         material_id: step.material_id.clone(),
-        speed: step.speed.unwrap_or(m.speed),
-        force: step.force.unwrap_or(m.force),
+        speed: flatcraft_engine::materials::speed_of(step, &m),
+        force: flatcraft_engine::materials::force_of(step, &m),
         passes: step.passes.unwrap_or(m.passes),
         blade: s.blade_of_cut(step, profile, Some(&machine.id)),
         blade_depth: flatcraft_engine::materials::step_depth(step, &m),
@@ -2881,6 +2956,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .and_then(|p| s.resolve_material(step, p, values.as_ref()).ok())
         };
         let material = resolve(active_step);
+        // What the job is written with (see `cut_bar::written_with`).
+        let written = choice.cut_plotter.as_ref().or(plotter.as_ref());
+        let panel = written.and_then(|p| s.panel_line_of(active_step, p));
         // Without the step's passes and blade setting: the material's own
         // values, the base of their change dots.
         let material_default =
@@ -2935,6 +3013,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .and_then(|to| s.unsettled_values(active_step, &to.plotter, to.machine_id()));
         let tool = goes_to.as_ref().map_or_else(Default::default, |to| {
             super::step_tool::ToolFacts::of(&s, active_step, to, sent_elsewhere)
+        });
+        let blade_question = goes_to.as_ref().and_then(|to| {
+            let q = s.blade_question_of_step(active_step, &to.plotter, to.machine_id())?;
+            let cuts = s.jobs.cutting_on(&q.machine) || sent_elsewhere.contains(&q.machine);
+            Some((q, cuts.then_some(JOB_RUNS)))
+        });
+        let own_offsets = goes_to.as_ref().map_or_else(Vec::new, |to| {
+            let blade = |step| s.blade_with_own_offset(step, &to.plotter, to.machine_id());
+            let steps = st.document.job.steps.iter();
+            steps
+                .filter_map(|step| blade(step).map(|(m, tool)| (step.id.0, m, tool)))
+                .collect()
         });
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
@@ -3002,7 +3092,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 source: match &o.source {
                     Source::Svg { bytes, .. }
                     | Source::Raster { bytes, .. }
-                    | Source::Pdf { bytes, .. } => bytes.clone(),
+                    | Source::Pdf { bytes, .. }
+                    | Source::Dxf { bytes, .. } => bytes.clone(),
+                },
+                source_page: match o.source {
+                    Source::Pdf { page, .. } => page,
+                    Source::Svg { .. } | Source::Raster { .. } | Source::Dxf { .. } => 0,
                 },
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
@@ -3032,6 +3127,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             });
         }
         let tree = st.document.tree();
+        let earlier = app.ui.earlier.view(&s, st);
+        // An Auto-arrange group keeps clear of them while its frame is drawn.
+        let around = match frame_live.is_some() || copy_live.is_some() {
+            true => flatcraft_engine::earlier::around::Around::of(&s, st),
+            false => Default::default(),
+        };
         let frame_preview = frame_live.and_then(|(g, frame)| {
             let a = tree.group(ObjectId(g))?.auto_arrange.as_ref()?;
             let key = (doc_id, g, st.revision());
@@ -3043,6 +3144,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     &st.document,
                     ObjectId(g),
                     min_width,
+                    &around,
                 );
                 *frame_prepared = Some((key.0, key.1, key.2, FramePrepared(Arc::new(p))));
             }
@@ -3069,7 +3171,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         .map(|p| flatcraft_engine::auto_group::Place {
                             key: key(p.key),
                             at: p.at,
-                            turned: p.turned,
+                            turn_deg: p.turn_deg,
                         })
                         .collect(),
                     overflow: plan.arranged.overflow.into_iter().map(key).collect(),
@@ -3091,16 +3193,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         if let Some((tool_doc, src, frame)) = copy_live
             && tool_doc == doc_id
         {
-            let key = (doc_id, src, st.revision());
-            let fresh = !copy_prepared
-                .as_ref()
-                .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
+            // A new group takes the distance of the settings.
+            let spacing_mm = s.prefs.object_distance();
+            let key = [doc_id, src, st.revision(), spacing_mm.to_bits()];
+            let fresh = !copy_prepared.as_ref().is_some_and(|(was, _)| *was == key);
             if fresh {
-                let p = copies::prepare_source(&st.document, ObjectId(src), min_width)
-                    .map(|p| FramePrepared(Arc::new(p)));
-                *copy_prepared = Some((key.0, key.1, key.2, p));
+                let source = ObjectId(src);
+                let p =
+                    copies::prepare_source(&st.document, source, min_width, &around, spacing_mm)
+                        .map(|p| FramePrepared(Arc::new(p)));
+                *copy_prepared = Some((key, p));
             }
-            if let Some((_, _, _, Some(p))) = copy_prepared.as_ref()
+            if let Some((_, Some(p))) = copy_prepared.as_ref()
                 && let Some(member) = p.0.members.first()
             {
                 let settings = flatcraft_core::auto_arrange::AutoArrange {
@@ -3108,6 +3212,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         source: ObjectId(src),
                         count: None,
                     }),
+                    spacing_mm,
                     ..flatcraft_core::auto_arrange::AutoArrange::new(frame)
                 };
                 copy_badge = Some(copies::badge(&copies::plan(
@@ -3302,8 +3407,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             Some(p) if want_job => s.offsets_of_steps(&st.document, p, pick),
             _ => Default::default(),
         };
+        let no_go = match want_job {
+            true => flatcraft_engine::earlier::around::Around::of(&s, st).no_go(),
+            false => Default::default(),
+        };
         let in_job = |input: JobInput| {
-            let input = input.with_offsets_of(&offsets);
+            let input = input.with_offsets_of(&offsets).keeping_off(&no_go);
             match &placing {
                 Some(placing) => input.in_job_on(placing),
                 None => input,
@@ -3330,7 +3439,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 let blade = s.plotter_of_step(st.document.job.primary(), p, pick);
                 let input = JobInput::from_parts_on(&st.document, blade, m, sheet.as_ref())
                     .with_seed(st.cached_cut_geometry())
-                    .with_mirror(mirror.clone());
+                    .to_be_mirrored(&st.document, mirror.clone());
                 let input = in_job(input);
                 Ok(if on_its_preset {
                     input.shared(cut_key)
@@ -3415,6 +3524,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             profiles_rev: s.profiles.revision(),
             materials_rev: s.materials_revision(),
             roll_gap,
+            cut_list_rev: s.cut_list.revision(),
+            list_check: Arc::clone(&app.list_check),
             cut_key,
             objects,
             tree,
@@ -3462,7 +3573,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             blade: job_lines.blade,
             unsettled,
             tool,
+            blade_question,
+            own_offsets,
             suggestion: job_lines.suggestion,
+            panel,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,
             // Filled in below, from the boxes of the objects' shapes.
@@ -3476,12 +3590,17 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             profile_problem,
             auto_reload: s.prefs.auto_reload,
             ribbon_pins: s.prefs.ribbon_pins.clone(),
-            auto_spacing_mm: arrange::remembered_spacing(&arrange::memory_from_prefs(
-                &s.prefs.tool_cards,
-            )),
+            object_distance_mm: s.prefs.object_distance(),
+            auto_spacing_mm: arrange::remembered_spacing(
+                &arrange::memory_from_prefs(&s.prefs.tool_cards),
+                s.prefs.object_distance(),
+            ),
             auto_turning: arrange::remembered_turning(&arrange::memory_from_prefs(
                 &s.prefs.tool_cards,
             )),
+            auto_fit: arrange::remembered_fit(&arrange::memory_from_prefs(&s.prefs.tool_cards)),
+            weed_boxes_together: false,
+            group_saved: None,
             bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
             shapes_last: super::shape_tool::last_kind(&s.prefs.tool_cards),
             bridge_chosen: bridge_chosen
@@ -3514,6 +3633,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             cut: None,
             nothing_cut: HashMap::new(),
             links,
+            earlier,
             inside,
             entered: None,
             whole: None,
@@ -3522,6 +3642,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
             handwriting_defaults: s.handwriting_defaults(),
+            hands: s.hands(),
             handwriter: s.handwriter.ready(),
             unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
             written_now: app.ui.prepare.handwriting.written_now(st.id()),
@@ -3659,7 +3780,25 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         .collect();
     src.forget(&gone);
     snap.send_rest = app.send_rest(ctx, snap.doc_id);
+    let p = &mut app.ui.prepare;
+    p.packed_by_shape.retain(|id, _| open.contains(id));
+    let packed = p.packed_by_shape.get(&snap.doc_id);
+    snap.weed_boxes_together = packed.is_some_and(|p| p.weed_boxes_together(&snap));
+    p.group_saving.take();
+    snap.group_saved = by_shape_group(&snap).map(|g| {
+        let of = (snap.doc_id, g);
+        (g, p.group_saving.look(ctx, &app.session, of))
+    });
     snap
+}
+
+/// The group whose section shows, when it lies by shape.
+fn by_shape_group(snap: &Snapshot) -> Option<u64> {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    let g = super::auto_group::whole_alone(snap, &ids)?;
+    let node = snap.tree.group(flatcraft_core::document::ObjectId(g))?;
+    let a = node.auto_arrange.as_ref()?;
+    (a.by_shape() && a.why_boxes.is_none()).then_some(g)
 }
 
 // ---------------------------------------------------------------- sources
@@ -3835,8 +3974,7 @@ pub fn canvas_view(
                 ui,
                 rect,
                 snap,
-                &mut app.ui.prepare,
-                &mut app.ui.cut,
+                (&mut app.ui.prepare, &mut app.ui.cut, &mut app.ui.earlier),
                 &t,
                 actions,
             );
@@ -3876,9 +4014,9 @@ pub fn canvas_view(
 /// The body of the question before a reload of objects with shape edits.
 pub const RELOAD_ASK_BODY: &str = "You changed shapes inside it. FlatCraft keeps your changes on every shape it finds again in the new file. A shape that changed too much goes back to how the file has it. Undo brings everything back.";
 /// The card of its Reload button.
-pub const RELOAD_ASK_HINT: &str = "Read the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them. Undo takes the whole reload back.";
+pub const RELOAD_ASK_HINT: &str = "Reads the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them.\nUndo takes the whole reload back.";
 /// The card of its Not now button.
-pub const RELOAD_NOT_NOW_HINT: &str = "Keep everything as it is. You can reload it later.";
+pub const RELOAD_NOT_NOW_HINT: &str = "Keeps everything as it is. You can reload it later.";
 
 /// The question before a reload of objects with shape edits (the shared
 /// [`super::dialog`]). Reload, the default, runs the `object.reload`; Not
@@ -3925,9 +4063,9 @@ fn reload_window(
 }
 
 /// The card of the Rename dialog's Rename button.
-pub const RENAME_HINT: &str = "Give the object the name in the field.";
+pub const RENAME_HINT: &str = "Gives the object the name in the field.";
 /// The card of its Cancel button.
-pub const RENAME_CANCEL_HINT: &str = "Keep the old name.";
+pub const RENAME_CANCEL_HINT: &str = "Keeps the old name.";
 /// Why Rename is dimmed with an empty field.
 pub const RENAME_NEEDS_NAME: &str = "Type a name first. An object needs a name you can find again.";
 
@@ -4066,7 +4204,8 @@ fn pills(
                     ui.allocate_ui_with_layout(size, row, |ui| {
                         let r = ui.add(egui::Label::new(text.as_str()).wrap());
                         let title = flatcraft_engine::report::Code::JobTooLarge.title();
-                        super::groups::card(&r, title, &t.hint(), None, false);
+                        let card = super::groups::by_sentence(&t.hint());
+                        super::groups::card(&r, title, &card, None, false);
                     });
                 });
             }
@@ -4193,6 +4332,7 @@ mod tests {
             cut: CutOptions::default(),
             min_width: Default::default(),
             shapes: None,
+            styled: false,
             editable: true,
             counted: None,
         };

@@ -8,8 +8,8 @@
 //!   right.
 //! - Preference changes are staged in a draft copy of [`Preferences`].
 //!   Apply and OK store the fields the draft changed (read-modify-write
-//!   through `Session::update_prefs`), Cancel, × and Escape drop them. The
-//!   theme shows at once while it is staged; Cancel takes it back.
+//!   through `Session::store_prefs`), Cancel, × and Escape drop them. When
+//!   that fails the window stays open with all of it. The theme shows at once while it is staged; Cancel takes it back.
 //! - The plotter presets and the mats are in Machines
 //!   ([`super::machines`]); the Machines row has their words for the search.
 //!
@@ -24,10 +24,11 @@ use std::time::{Duration, Instant};
 use egui::{
     Align, Color32, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
+use flatcraft_core::auto_arrange::SPACING_MM;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM, SNAP_DISTANCE_PX,
-    Theme, default_ribbon_pins,
+    HoverCards, JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM,
+    SNAP_DISTANCE_PX, Theme, default_ribbon_pins,
 };
 
 use super::calc;
@@ -36,18 +37,19 @@ use super::profiles_window;
 use super::settings::set_name;
 use super::settings_handwriting as hand;
 use super::theme::{self, Tokens};
+use super::toasts::Toast;
 use super::tools::Setting;
-use super::{Action, FlatCraftApp, Toast, fonts, help, lock};
+use super::{Action, FlatCraftApp, fonts, help, lock};
 
 /// The card of Restore page defaults.
 pub const RESTORE: &str = "Puts the settings of this page back to how a new install has them. Other pages keep their values. Apply or OK stores it.";
 /// Its card on the General page, which holds the hints.
-pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and turns every hint on again. Other pages keep their values. Apply or OK stores it.";
+pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and turns every hint on again.\nOther pages keep their values. Apply or OK stores it.";
 
 /// The button that turns every hint on again.
 pub const SHOW_ALL: &str = "Show all hints";
 /// Its card.
-pub const SHOW_ALL_CARD: &str = "Turns every hint of this list on again. Apply or OK stores it.";
+pub const SHOW_ALL_CARD: &str = "Turns every hint of this list on again, and asks again about every machine whose blade is still not known. Apply or OK stores it.";
 /// Why it is dimmed.
 pub const ALL_SHOWN: &str = "Every hint is on already.";
 /// The line under the hint checkboxes.
@@ -69,7 +71,14 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
-pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs. For each that can run again, FlatCraft keeps a file: lines, picture, settings, names, notes and where your project file is. No agent and no debug report gets that file. A job that leaves the list, also by a smaller number, loses it for good. The journal keeps every job with its name and where its project file is, and a debug report has the newest 20.";
+pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent. A job that leaves the list, also by a smaller number, can never run again.\nUntil then FlatCraft keeps its lines, picture, settings, names, notes and design, and where your project is. No agent or debug report gets them. The journal keeps every job; a debug report has the newest 20.";
+
+/// How a hover card starts: the row and its section.
+pub const HOVER_CARDS: &str = "Hover cards";
+/// What its first choice says under the row.
+pub const SHORT_FIRST_SAYS: &str = "A card says what the thing does. Rest the pointer for two more seconds and it grows to the full text.";
+/// Its card.
+pub const HOVER_CARDS_CARD: &str = "How much a card like this says at first. Short first: what the thing does, the rest two seconds later. Always full: everything at once.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -150,7 +159,7 @@ impl Page {
     pub fn purpose(self) -> &'static str {
         match self {
             Page::General => {
-                "The hints you see, what FlatCraft does when a file changes on disk, and the developer switch."
+                "The hints and hover cards you see, what FlatCraft does when a file changes on disk, and the developer switch."
             }
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
@@ -272,35 +281,48 @@ const fn hint_row(
     }
 }
 
+/// The default distance between objects, in Arranging.
+pub const OBJECT_DISTANCE: &str = "Distance between objects";
+pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. A new number counts everywhere again, also where you typed another one.\n5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. Groups you already have keep theirs. 5 mm by default.";
+
+/// The setting is stored, the file of the machines could not be.
+pub const CUTS_DID_NOT_FOLLOW: &str = "The new distance between objects is saved, but the distance to earlier cuts stayed as it was. You can change it under \"Place next to earlier cuts\".";
+
 /// The default distance on a roll, in Rolls.
 pub const ROLL_GAP: &str = "Distance from the edge on a roll";
-pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
+pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 5 mm by default.\n0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare.";
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 42] = [
+pub const ROWS: [Row; 44] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
-        "A card in the Plan panel for a material you have not cut yet. For example: You have not cut Kraft paper yet. Cut the peel test first, then the design.",
+        "A card in the Plan panel for a material you have not cut yet.\nFor example: You have not cut Kraft paper yet. Cut the peel test first, then the design.",
         "tip test cut peel material first hint hide hidden show again",
     ),
     hint_row(
         super::recall::LAST_GOOD_TIP,
         "Different from your last good cut",
-        "A card in the Plan panel when your values differ from your last cut of this material that you rated Worked. For example: Force 18 (last good: 14).",
+        "A card in the Plan panel when your values differ from your last cut of this material that you rated Worked.\nFor example: Force 18 (last good: 14).",
         "tip recall worked last time values force speed hint hide hidden show again",
     ),
     hint_row(
         super::machines::tools::ANGLE_TIP,
         "How a blade angle is counted",
-        "A line in Add a tool under a blade angle you type. It says that the angle is counted from the material, so 60° is the steep blade.",
+        "A line in Add a tool under a blade angle you type.\nIt says that the angle is counted from the material, so 60° is the steep blade.",
         "tip angle blade tool hint hide hidden show again",
+    ),
+    hint_row(
+        flatcraft_engine::machine_tools::BLADE_TIP,
+        super::blade_question::HINT_LABEL,
+        super::blade_question::HINT_CARD,
+        "tip blade angle 45 60 degrees which machine question ask hint hide hidden show again",
     ),
     hint_row(
         "hint.strokes_cut_once",
         "Strokes cut once",
-        "A hint about strokes that are cut once along their middle. For example: 'Logo': 3 strokes are thinner than 1.5 mm, so they are cut once along their middle.",
+        "A hint about strokes that are cut once along their middle.\nFor example: 'Logo': 3 strokes are thinner than 1.5 mm, so they are cut once along their middle.",
         "good to know stroke width middle line hint hide hidden show again",
     ),
     hint_row(
@@ -312,13 +334,13 @@ pub const ROWS: [Row; 42] = [
     hint_row(
         "hint.group_objects_close",
         "Close objects in a group",
-        "A hint about parts of one group that sit very close, like letters. For example: 3 pairs of objects in 'Title' are very close or overlap.",
+        "A hint about parts of one group that sit very close, like letters.\nFor example: 3 pairs of objects in 'Title' are very close or overlap.",
         "good to know group letters kerning near hint hide hidden show again",
     ),
     hint_row(
         "hint.weld_split",
         "Merged outline in pieces",
-        "A hint about a merged outline that comes out as separate pieces. For example: The merged outline of 'Logo' has parts that meet only along a strip too thin to cut around.",
+        "A hint about a merged outline that comes out as separate pieces.\nFor example: The merged outline of 'Logo' has parts that meet only along a strip too thin to cut around.",
         "good to know weld merge pieces hint hide hidden show again",
     ),
     hint_row(
@@ -336,12 +358,20 @@ pub const ROWS: [Row; 42] = [
         "tip hint hide hidden show again reset dismiss",
     ),
     pref(
+        "hover_cards",
+        Page::General,
+        HOVER_CARDS,
+        HOVER_CARDS,
+        Card::Text(HOVER_CARDS_CARD),
+        "hover tooltip hint card help popup short full text",
+    ),
+    pref(
         "auto_reload",
         Page::General,
         "Files",
         "Auto reload",
         Card::Text(
-            "When an imported file changes on disk, FlatCraft reloads it and keeps your placement and cut settings. Off: FlatCraft lists the file as changed and you reload it yourself.",
+            "When an imported file changes on disk, FlatCraft reloads it and keeps your placement and cut settings.\nOff: FlatCraft lists the file as changed and you reload it yourself.",
         ),
         "reload watch linked changed disk",
     ),
@@ -369,7 +399,7 @@ pub const ROWS: [Row; 42] = [
         "Mat",
         "Mat colour, light theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Machines under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Light theme is on. It never changes the cut.\nWhite by default. Pick a tint that looks like your real mat. A mat can still have its own colour, in Machines under Mats.",
         ),
         "mat colour color canvas white cream paper background swatch",
     ),
@@ -379,7 +409,7 @@ pub const ROWS: [Row; 42] = [
         "Mat",
         "Mat colour, dark theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Dark theme is on. It is a light grey by default, a little dimmed so it does not glare in a dim workshop. Make it brighter for contrast or darker if your eyes tire. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Dark theme is on. It never changes the cut.\nA light grey by default, a little dimmed so it does not glare in a dim workshop. Make it brighter for contrast or darker if your eyes tire.",
         ),
         "mat colour color canvas grey gray dim glare swatch night",
     ),
@@ -397,7 +427,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Objects panel",
         Card::Text(
-            "The list of objects on the left of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The list of objects on the left of Layout.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "left sidebar rail fold layout",
     ),
@@ -407,7 +437,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Object and Job panel",
         Card::Text(
-            "The settings of the selected object and the job, on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The settings of the selected object and the job, on the right of Layout.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "cut and job settings right sidebar rail fold layout",
     ),
@@ -417,7 +447,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Plan panel",
         Card::Text(
-            "The panel on the right of Prepare, with the hints, the details of the job and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The panel on the right of Prepare, with the hints, the details of the job and the Send button.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "cut prepare workspace sidebar rail fold layout",
     ),
@@ -427,7 +457,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Machines panel",
         Card::Text(
-            "The panel with your machines and their jobs, left of the right panel. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
+            "The panel with your machines and their jobs, left of the right panel.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
         ),
         "printer machines queue jobs sidebar rail fold layout",
     ),
@@ -437,7 +467,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Jobs panel",
         Card::Text(
-            "The list of jobs on the right of Jobs. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you at its start check or for a folder, the panel shows anyway, so you never miss it.",
+            "The list of jobs on the right of Jobs.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you, the panel shows anyway, so you never miss it.",
         ),
         "jobs queue recent right sidebar rail fold layout",
     ),
@@ -457,7 +487,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Your machines panel",
         Card::Text(
-            "The list of your machines on the left of Machines. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The list of your machines on the left of Machines.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "machines list left sidebar rail fold layout",
     ),
@@ -467,7 +497,7 @@ pub const ROWS: [Row; 42] = [
         "Side panels",
         "Material details panel",
         Card::Text(
-            "The details of the picked material, on the right of Materials. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The details of the picked material, on the right of Materials.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "materials details right sidebar rail fold layout",
     ),
@@ -505,9 +535,17 @@ pub const ROWS: [Row; 42] = [
         "New documents",
         "Cut strategy",
         Card::Text(
-            "The order new documents cut in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. An open document keeps its own.",
+            "The order new documents cut in. An open document keeps its own.\nQuality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces.",
         ),
         "order quality fast outlines last travel strategy",
+    ),
+    pref(
+        "object_distance_mm",
+        Page::Cutting,
+        "Arranging",
+        OBJECT_DISTANCE,
+        Card::Text(OBJECT_DISTANCE_CARD),
+        "spacing gap room apart arrange layout group copies import side by side cut list earlier cuts signs",
     ),
     pref(
         "roll_start_gap_mm",
@@ -548,7 +586,7 @@ pub const ROWS: [Row; 42] = [
         "Machines",
         "Start button",
         Card::Text(
-            "On: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it, for people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the machine, so a stray key never moves the knife or the pen.",
+            "On, the keyboard can start a job: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it.\nFor people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the machine, so a stray key never moves the knife or the pen.",
         ),
         "keyboard tab enter space start check knife focus click accessibility",
     ),
@@ -566,32 +604,24 @@ pub const ROWS: [Row; 42] = [
         "Jobs",
         "Save offer",
         Card::Text(
-            "On: before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes, so the journal always points to the file you cut from. Off: jobs go without the offer, as before.",
+            "Before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes.\nThe journal then always points to the file you cut from. Off: jobs go without the offer.",
         ),
         "save file project journal unsaved changes copy new file before send start offer",
     ),
     pref(
         "handwriting",
         Page::Handwriting,
-        hand::MODEL,
-        hand::MODEL,
-        Card::Text(hand::MODEL_CARD),
+        hand::SECTION,
+        hand::HANDS,
+        Card::Text(hand::HANDS_CARD),
         hand::SEARCH,
     ),
     other(
-        "handwriting_file",
+        "handwriting_add",
         Page::Handwriting,
-        hand::MODEL,
-        hand::FILE,
-        Card::Text(hand::FILE_CARD),
-        hand::SEARCH,
-    ),
-    other(
-        "handwriting_sample",
-        Page::Handwriting,
-        hand::MODEL,
-        hand::SAMPLE,
-        Card::Text(hand::SAMPLE_CARD),
+        hand::SECTION,
+        hand::ADD,
+        Card::Text(hand::ADD_CARD),
         hand::SEARCH,
     ),
     pref(
@@ -600,7 +630,7 @@ pub const ROWS: [Row; 42] = [
         "Agent jobs",
         "Agent jobs",
         Card::Text(
-            "Lets agents start a job, continue it to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
+            "Lets agents start a job, continue it to its next step and resume a paused job, without you at the window.\nAgents can always pause, stop and cancel.",
         ),
         "ai mcp usb cut cuts cutting allow permission ask confirm start resume step trust",
     ),
@@ -610,7 +640,7 @@ pub const ROWS: [Row; 42] = [
         "Connect an agent",
         "Connect an agent",
         Card::Text(
-            "FlatCraft speaks MCP, the protocol AI agents use for tools. Your agent's client starts FlatCraft itself, so there is no server, no port and no token.",
+            "FlatCraft speaks MCP, the protocol AI agents use for tools.\nYour agent's client starts FlatCraft itself, so there is no server, no port and no token.",
         ),
         "mcp claude ai agent setup stdio server config",
     ),
@@ -704,9 +734,11 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
         "panel_material_details" => to.panel_material_details = from.panel_material_details,
         "default_strategy" => to.default_strategy = from.default_strategy,
+        "hover_cards" => to.hover_cards = from.hover_cards,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
+        "object_distance_mm" => to.object_distance_mm = from.object_distance_mm,
         "roll_start_gap_mm" => to.roll_start_gap_mm = from.roll_start_gap_mm,
         "handwriting" => to.handwriting.clone_from(&from.handwriting),
         "snap" => to.snap.distance_px = from.snap.distance_px,
@@ -755,18 +787,25 @@ pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
             for id in base.hidden_tips.difference(&draft.hidden_tips) {
                 into.hidden_tips.remove(id);
             }
+        } else if f == "handwriting" {
+            // Hand by hand: one that another window added is no less there.
+            into.handwriting
+                .merge(&draft.handwriting, &base.handwriting);
+        } else if f == "object_distance_mm" {
+            // What was typed elsewhere goes with the old one.
+            into.set_object_distance(draft.object_distance_mm);
         } else {
             copy_field(f, draft, into);
         }
     }
 }
 
-/// What Restore page defaults gives in place of `d`. The model the person
-/// picked stays, only the built-in one writes again: they may not have the
-/// original file any more.
+/// What Restore page defaults gives in place of `d`. The list of hands
+/// stays as it is: it has no defaults, and the person may not have the
+/// original files any more.
 fn defaults_for(d: &Preferences) -> Preferences {
     let mut def = Preferences::default();
-    def.handwriting.model.clone_from(&d.handwriting.model);
+    def.handwriting.clone_from(&d.handwriting);
     // Ids of hidden tips this version does not know stay.
     def.hidden_tips = d.hidden_tips.clone();
     show_all(&mut def.hidden_tips);
@@ -812,6 +851,9 @@ pub fn strategy_name(s: CutStrategy) -> &'static str {
 pub const STORE_FIRST: &str =
     "You changed something here that is not stored yet. Press Apply first, or Cancel to drop it.";
 
+/// Under "Allow agents to start jobs" while the file still says yes.
+pub const AGENTS_OFF_NOT_SAVED: &str = "Off until FlatCraft closes. It could not be saved.";
+
 /// What the window shows besides the session.
 #[derive(Debug, Default)]
 pub struct SettingsState {
@@ -831,14 +873,23 @@ pub struct SettingsState {
     pub preview_theme: Option<Theme>,
     /// The Handwriting page: the file it checks and its sample.
     pub handwriting: hand::HandwritingPage,
+    /// Why the last store failed: nothing of the draft is saved then.
+    failed: Option<String>,
+    /// Agents may start no jobs here, and the file still says they may.
+    agents_off: bool,
     focus_search: bool,
+    /// "Show all hints" was clicked: the store also asks again about the
+    /// machines whose blade is not known.
+    ask_blades: bool,
+    /// There is such a machine, and its question was put away.
+    blades_left: bool,
 }
 
 impl SettingsState {
     /// Whether staged preferences wait for Apply or OK.
     pub fn dirty(&self) -> bool {
         match (&self.draft, &self.base) {
-            (Some(d), Some(b)) => fields().any(|f| differs(f, d, b)),
+            (Some(d), Some(b)) => self.ask_blades || fields().any(|f| differs(f, d, b)),
             _ => false,
         }
     }
@@ -914,7 +965,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
-        app.ui.settings.handwriting.follow(&app.config_dir, &p);
+        app.ui.hand_samples.follow(&p.handwriting);
         app.ui.settings.base = Some(p.clone());
         app.ui.settings.draft = Some(p);
     }
@@ -928,10 +979,12 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     // dropped the focus, so ask whether one was being typed into).
     let idle = ctx.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ctx)
-        && calc::editing(ctx).is_none();
-    let env = hand::Env {
+        && calc::editing(ctx).is_none()
+        && !app.ui.settings.handwriting.typing();
+    let mut env = hand::Env {
         config_dir: &app.config_dir,
         handwriter: std::sync::Arc::clone(&lock(&app.session).handwriter),
+        samples: &mut app.ui.hand_samples,
     };
     let st = &mut app.ui.settings;
     let active = st
@@ -943,12 +996,42 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let lit = active.map(|(id, _)| id);
 
     let mut draft = st.draft.take().unwrap_or_default();
-    if st.handwriting.poll(ctx, env.config_dir, &mut draft) {
+    let mut base = st.base.take().unwrap_or_default();
+    let end = st.handwriting.end(ctx);
+    {
+        let mut s = lock(&app.session);
+        if end.is_some() {
+            // A hand another window removed just now can be added again.
+            s.refresh_prefs_now();
+        }
+        let now = &s.prefs.handwriting;
+        if *now != base.handwriting {
+            (st.handwriting).follow(now, &mut draft.handwriting, &mut base.handwriting);
+        }
+        if s.agents_off_not_stored() {
+            // Off here and on in the file: both choices still have to be
+            // stored.
+            base.allow_agent_cuts = !draft.allow_agent_cuts;
+        } else if st.agents_off {
+            // Stored meanwhile, by another window or with something else.
+            base.allow_agent_cuts = s.prefs.allow_agent_cuts;
+        }
+        st.agents_off = s.agents_off_not_stored();
+        st.blades_left = s.blade_questions_left();
+        st.ask_blades &= st.blades_left;
+    }
+    if let Some(end) = end
+        && (st.handwriting).take(end, &mut draft.handwriting, env.samples)
+    {
         lock(&app.session).follow_hand();
     }
+    st.handwriting.next(ctx, &env, &draft.handwriting);
     let checking = st.handwriting.checking();
-    let base = st.base.clone().unwrap_or_default();
-    let dirty = fields().any(|f| differs(f, &draft, &base));
+    st.base = Some(base.clone());
+    let dirty = st.ask_blades || fields().any(|f| differs(f, &draft, &base));
+    if !dirty {
+        st.failed = None;
+    }
     let size = window_size(ctx.content_rect().size());
     let mut footer: Option<Footer> = None;
     let mut close = false;
@@ -986,15 +1069,17 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 |ui| {
                     ui.set_clip_rect(content);
                     if st.search.trim().is_empty() {
-                        page_ui(ui, st, &mut draft, &choices, &env, lit, &t, actions);
+                        page_ui(ui, st, &mut draft, &choices, &mut env, lit, &t, actions);
                     } else {
                         results(ui, st, now, &t);
                     }
                 },
             );
-            footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, &t);
+            let failed = st.failed.as_deref();
+            footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, failed, &t);
         });
-    st.handwriting.drawn();
+    (st.handwriting).question(ctx, env.config_dir, &mut draft, &base, &t);
+    let left = st.handwriting.leaving(ctx, &draft.handwriting, &t);
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
@@ -1010,13 +1095,26 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 restore_page(page, d);
             }
         }
-        Some(Footer::Apply) => apply_staged(app, ctx),
-        Some(Footer::Ok) => finish(app, ctx, true),
+        Some(Footer::Apply) => {
+            apply_staged(app, ctx);
+        }
+        Some(Footer::Ok) => {
+            if apply_staged(app, ctx) {
+                self::close(app);
+            }
+        }
         Some(Footer::Cancel) => close = true,
         None => {}
     }
-    if close {
-        finish(app, ctx, false);
+    let st = &mut app.ui.settings;
+    if close && st.failed.is_some() {
+        // A copy may be the only one the person still has.
+        let draft = st.draft.as_ref();
+        close = !draft.is_some_and(|d| st.handwriting.asks_to_leave(&d.handwriting));
+        ctx.request_repaint();
+    }
+    if close || left {
+        self::close(app);
     }
 }
 
@@ -1029,14 +1127,6 @@ pub(crate) fn leave(app: &mut FlatCraftApp) {
     }
 }
 
-/// Closes the window, storing the staged preferences when `apply`.
-fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
-    if apply {
-        apply_staged(app, ctx);
-    }
-    close(app);
-}
-
 fn close(app: &mut FlatCraftApp) {
     app.ui.settings.handwriting.close(&app.config_dir);
     app.ui.settings.reset();
@@ -1045,30 +1135,45 @@ fn close(app: &mut FlatCraftApp) {
 
 /// Stores the staged preferences: only the fields the draft changed, read
 /// again from the file first. The window state that mirrors preferences
-/// (Each object, the side panels, the theme) follows at once.
-pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
+/// (Each object, the side panels, the theme) follows at once. `false` when
+/// that failed: then nothing is stored, all of it still waits in the draft,
+/// and the footer says why.
+pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     let st = &mut app.ui.settings;
     let (Some(draft), Some(base)) = (st.draft.clone(), st.base.clone()) else {
-        return;
+        return true;
     };
     if !st.dirty() {
-        return;
+        return true;
     }
     let (result, fresh) = {
         let mut s = lock(&app.session);
-        let result = s.update_prefs(|p| merge(&draft, &base, p));
+        let mut result = s.store_prefs(|p| {
+            merge(&draft, &base, p);
+            (st.handwriting).keep_picked(&draft.handwriting, &mut p.handwriting);
+        });
+        if result.is_ok() && st.ask_blades {
+            result = s.ask_blades_again();
+        }
         (result, s.prefs.clone())
     };
-    if result.is_ok() && differs("jobs_list", &draft, &base) {
+    st.failed = result.err().map(|e| store_failed(&e));
+    if st.failed.is_some() {
+        return false;
+    }
+    let not_followed = differs("object_distance_mm", &draft, &base)
+        .then(|| flatcraft_engine::earlier::follow_setting(&mut lock(&app.session)).err())
+        .flatten();
+    if differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
     }
-    if result.is_ok() {
-        // The model that was picked is in use now, and the one before is not
-        // needed any more.
-        st.handwriting.follow(&app.config_dir, &fresh);
-        if differs("handwriting", &draft, &base) {
-            hand::sweep(app.config_dir.clone(), Vec::new());
-        }
+    st.ask_blades = false;
+    // The stored list keeps the models that were added, and the removed
+    // ones are not needed any more.
+    st.handwriting.applied();
+    app.ui.hand_samples.follow(&fresh.handwriting);
+    if differs("handwriting", &draft, &base) {
+        hand::sweep(app.config_dir.clone());
     }
     st.draft = Some(fresh.clone());
     st.base = Some(fresh.clone());
@@ -1081,12 +1186,30 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     app.tokens = Tokens::for_theme(fresh.theme, ctx.system_theme());
     app.follows_system = fresh.theme == Theme::System;
     theme::apply(ctx, &app.tokens, app.follows_system);
-    if let Err(e) = result {
-        app.toast(Toast::error(format!(
-            "Cannot store the preferences: {e}. The change holds until FlatCraft closes."
-        )));
+    if let Some(why) = not_followed {
+        app.toast(Toast::warning(CUTS_DID_NOT_FOLLOW).with_detail(why));
+    }
+    true
+}
+
+/// Why the settings could not be stored: plain words, and behind them those
+/// of the system.
+fn store_failed(e: &std::io::Error) -> String {
+    match flatcraft_engine::save_file::plain(e) {
+        Some(why) => {
+            let (first, rest) = why.split_at(1);
+            format!("{}{rest}: {e}", first.to_uppercase())
+        }
+        None => e.to_string(),
     }
 }
+
+/// The line in the footer after a store that failed, for the reason `why`.
+pub fn not_saved(why: &str) -> String {
+    format!("Nothing was saved. Press Apply to try again. {why}")
+}
+const NOT_SAVED_TITLE: &str = "Nothing was saved";
+const NOT_SAVED_CARD: &str = "FlatCraft could not write the file with your settings. Your changes still wait here; Cancel drops them.\nSolve what the message says, then press Apply or OK once more.";
 
 // ---------------------------------------------------------------- frame
 
@@ -1163,7 +1286,7 @@ fn header_ui(
         |ui| {
             let x = ui.add(egui::Button::image(icon_image(ui, Icon::Close, metrics::ICON_COMPACT, t.text_dim).alt_text(CLOSE_NAME)).frame_when_inactive(false));
             set_name(ui, &x, CLOSE_NAME);
-            super::groups::card(&x, "Close", "Close Settings and drop the changes you did not apply.", None, false);
+            super::groups::card(&x, "Close", "Closes Settings and drops the changes you did not apply.", None, false);
             clicked = x.clicked();
             ui.add_space(metrics::SPACE_8);
             let key = if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" };
@@ -1178,7 +1301,7 @@ fn header_ui(
             super::groups::card(
                 &r,
                 "Search settings",
-                "Type a word, like theme or blade, then pick a result or press Enter. Search looks at the names and at the hover cards.",
+                "Finds settings by a word, like theme or blade, in their names and hover cards. Pick a result or press Enter.",
                 None,
                 false,
             );
@@ -1275,6 +1398,8 @@ fn sidebar(ui: &mut Ui, rect: Rect, st: &mut SettingsState, t: &Tokens) {
 }
 
 /// Restore page defaults on the left; Cancel, Apply and OK on the right.
+/// Between them stands why the last store `failed`.
+#[allow(clippy::too_many_arguments)]
 fn footer_ui(
     ui: &mut Ui,
     rect: Rect,
@@ -1282,6 +1407,7 @@ fn footer_ui(
     draft: &Preferences,
     dirty: bool,
     checking: bool,
+    failed: Option<&str>,
     t: &Tokens,
 ) -> Option<Footer> {
     let mut out = None;
@@ -1291,10 +1417,14 @@ fn footer_ui(
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             let can_restore = page != Page::Shortcuts && page_differs(page, draft);
-            let why = if page == Page::Shortcuts {
-                "Shortcuts cannot be changed yet, so there is nothing to restore."
-            } else {
-                "This page already shows the defaults."
+            let why = match page {
+                Page::Shortcuts => {
+                    "Shortcuts cannot be changed yet, so there is nothing to restore."
+                }
+                Page::Handwriting => {
+                    "The list of your handwritings has no defaults, so there is nothing to restore."
+                }
+                _ => "This page already shows the defaults.",
             };
             let r = ui.add_enabled(can_restore, egui::Button::new("Restore page defaults"));
             let card = if page == Page::General {
@@ -1346,12 +1476,25 @@ fn footer_ui(
                 super::groups::card(
                     &cancel,
                     "Cancel",
-                    "Close Settings and drop the changes you did not apply.",
+                    "Closes Settings and drops the changes you did not apply.",
                     None,
                     false,
                 );
                 if cancel.clicked() {
                     out = Some(Footer::Cancel);
+                }
+                if let Some(why) = failed {
+                    let line = not_saved(why);
+                    let mut job = egui::text::LayoutJob::simple(
+                        line,
+                        metrics::secondary(),
+                        t.warn_text,
+                        ui.available_width() - metrics::SPACE_8,
+                    );
+                    job.wrap.max_rows = 2;
+                    let r = ui.add(egui::Label::new(job).wrap().sense(Sense::hover()));
+                    let card = super::groups::with_note(NOT_SAVED_CARD, &format!("\n\n{why}"));
+                    super::groups::card(&r, NOT_SAVED_TITLE, &card, None, true);
                 }
             });
         },
@@ -1368,8 +1511,14 @@ pub(super) struct Cx<'a> {
     lit: Option<&'static str>,
     scroll_to: &'a mut Option<&'static str>,
     collapsed: &'a mut BTreeSet<String>,
-    /// Staged preferences wait for Apply or OK.
+    /// The person changed something that waits for Apply or OK.
     dirty: bool,
+    /// [`SettingsState::agents_off`].
+    agents_off: bool,
+    /// [`SettingsState::blades_left`], and not staged yet.
+    blades_left: bool,
+    /// [`SettingsState::ask_blades`].
+    ask_blades: &'a mut bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1378,7 +1527,7 @@ fn page_ui(
     st: &mut SettingsState,
     draft: &mut Preferences,
     choices: &profiles_window::Choices,
-    env: &hand::Env<'_>,
+    env: &mut hand::Env<'_>,
     lit: Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -1399,15 +1548,23 @@ fn page_ui(
     ui.add(egui::Label::new(RichText::new(page.purpose()).color(t.text_dim)).wrap());
     ui.add_space(metrics::SPACE_8);
     let base = st.base.as_ref();
-    let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b)));
+    // A permission that only waits to be stored is no change of the person:
+    // it stays off without this window, too.
+    let waits = |f: &str| f == "allow_agent_cuts" && st.agents_off && !draft.allow_agent_cuts;
+    let dirty =
+        st.ask_blades || base.is_some_and(|b| fields().any(|f| differs(f, draft, b) && !waits(f)));
     let mut cx = Cx {
         dirty,
+        agents_off: st.agents_off,
+        blades_left: st.blades_left && !st.ask_blades,
+        ask_blades: &mut st.ask_blades,
         t,
         page,
         lit,
         scroll_to: &mut st.scroll_to,
         collapsed: &mut st.collapsed,
     };
+    let room = ui.available_height();
     egui::ScrollArea::vertical()
         .id_salt(("flatcraft-settings-page", page))
         .auto_shrink([false, false])
@@ -1421,7 +1578,7 @@ fn page_ui(
                 Page::Panels => panels(ui, &mut cx, draft),
                 Page::Cutting => cutting(ui, &mut cx, draft, choices, actions),
                 Page::Handwriting => {
-                    hand::page(ui, &mut cx, &mut st.handwriting, draft, env, actions)
+                    hand::page(ui, &mut cx, &mut st.handwriting, draft, env, room, actions)
                 }
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
@@ -1430,12 +1587,7 @@ fn page_ui(
 }
 
 /// A section: an uppercase heading with a rule, folded with its chevron.
-pub(super) fn section(
-    ui: &mut Ui,
-    cx: &mut Cx<'_>,
-    title: &str,
-    add: impl FnOnce(&mut Ui, &mut Cx<'_>),
-) {
+fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, &mut Cx<'_>)) {
     let key = format!("{}/{title}", cx.page.name());
     let open = !cx.collapsed.contains(&key);
     let t = cx.t;
@@ -1472,9 +1624,9 @@ pub(super) fn section(
         egui::Stroke::new(1.0, t.border),
     );
     let what = if open {
-        "Click to fold this section away."
+        "Folds this section away."
     } else {
-        "Click to show this section again."
+        "Shows this section again."
     };
     super::groups::card(&resp, title, what, None, false);
     if resp.clicked() {
@@ -1492,7 +1644,7 @@ pub(super) fn section(
 
 /// A row: the label with its ⓘ on the left, the control on the right. The
 /// control's response gets the row's card.
-pub(super) fn row_ui(
+fn row_ui(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     id: &'static str,
@@ -1582,21 +1734,8 @@ fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str, &str)],
     explain: bool,
 ) {
-    segmented_with(ui, t, row, value, options, explain, None);
-}
-
-/// [`segmented`] with one option that cannot be picked now, and why.
-pub(super) fn segmented_with<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    t: &Tokens,
-    row: &Row,
-    value: &mut T,
-    options: &[(T, &str, &str)],
-    explain: bool,
-    dimmed: Option<(T, &str)>,
-) {
     let choices: Vec<(T, &str)> = options.iter().map(|(v, label, _)| (*v, *label)).collect();
-    segments(ui, t, row.label, row.card.text(), value, &choices, dimmed);
+    segments(ui, t, row.label, row.card.text(), value, &choices, None);
     if !explain {
         return;
     }
@@ -1617,10 +1756,45 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     options: &[(T, &str)],
     dimmed: Option<(T, &str)>,
 ) -> bool {
+    let options: Vec<_> = options
+        .iter()
+        .map(|(v, label)| {
+            let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+            (*v, *label, hint, why)
+        })
+        .collect();
+    let (_, focused) = segments_of(ui, t, name, value, &options, Some(name));
+    focused
+}
+
+/// [`segments`] whose options each have a card of their own, titled with the
+/// option: its value, its label, its card, and why it cannot be picked now.
+/// Gives the response of all of them together too.
+pub(crate) fn segments_with<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    value: &mut T,
+    options: &[(T, &str, &str, Option<&str>)],
+) -> (egui::Response, bool) {
+    let out = segments_of(ui, t, name, value, options, None);
+    out.0
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::RadioGroup, true, name));
+    out
+}
+
+fn segments_of<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    value: &mut T,
+    options: &[(T, &str, &str, Option<&str>)],
+    title: Option<&str>,
+) -> (egui::Response, bool) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, label)| {
+        .map(|(_, label, ..)| {
             ui.painter()
                 .layout_no_wrap(label.to_string(), font.clone(), t.text)
                 .size()
@@ -1629,14 +1803,14 @@ pub(crate) fn segments<T: Copy + PartialEq>(
         })
         .collect();
     let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
+    let (rect, all) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
     let mut x = rect.left();
     let mut focused = false;
     let mut ring = None;
-    for (i, ((v, label), w)) in options.iter().zip(&widths).enumerate() {
+    for (i, ((v, label, hint, why), w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         x += w;
-        let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+        let why = *why;
         let sense = match why {
             Some(_) => Sense::hover(),
             None => Sense::click(),
@@ -1676,7 +1850,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             font.clone()
         };
         paint(ui, r.center(), egui::Align2::CENTER_CENTER, label, f, ink);
-        super::groups::card(&resp, name, hint, why, false);
+        super::groups::card(&resp, title.unwrap_or(label), hint, why, false);
         if resp.clicked() {
             *value = *v;
         }
@@ -1696,7 +1870,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             egui::StrokeKind::Inside,
         );
     }
-    focused
+    (all, focused)
 }
 
 /// A checkbox per hint that can be switched off, on = it shows, in two
@@ -1733,18 +1907,23 @@ fn hints(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
         });
     }
     ui.add_space(metrics::SPACE_4);
+    let blades_left = cx.blades_left;
+    let mut asks = false;
     hint_line(ui, cx, "show_all_hints", None, |ui| {
         let off = d
             .hidden_tips
             .iter()
-            .any(|id| super::inspector::hide::known(id));
+            .any(|id| super::inspector::hide::known(id))
+            || blades_left;
         let b = ui.add_enabled(off, egui::Button::new(SHOW_ALL));
         let why = (!off).then_some(ALL_SHOWN);
         super::groups::card(&b, SHOW_ALL, SHOW_ALL_CARD, why, false);
         if b.clicked() {
             show_all(&mut d.hidden_tips);
+            asks = blades_left;
         }
     });
+    *cx.ask_blades |= asks;
     ui.add_space(metrics::SPACE_8);
     hint_line(ui, cx, "", None, |ui| {
         ui.add(egui::Label::new(RichText::new(WARNINGS_NOTE).color(t.text_dim)).wrap());
@@ -1783,7 +1962,13 @@ fn hint_line(
 
 /// Lights the line `id` in `rect` and scrolls to it after a search jumped
 /// there.
-fn light(ui: &Ui, cx: &mut Cx<'_>, id: &'static str, rect: Rect, bg: egui::layers::ShapeIdx) {
+pub(super) fn light(
+    ui: &Ui,
+    cx: &mut Cx<'_>,
+    id: &'static str,
+    rect: Rect,
+    bg: egui::layers::ShapeIdx,
+) {
     let t = cx.t;
     if cx.lit == Some(id) {
         let rr = rect.expand(4.0);
@@ -1806,6 +1991,27 @@ fn light(ui: &Ui, cx: &mut Cx<'_>, id: &'static str, rect: Rect, bg: egui::layer
 
 fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Hints", |ui, cx| hints(ui, cx, d));
+    section(ui, cx, HOVER_CARDS, |ui, cx| {
+        let t = *cx.t;
+        row_ui(ui, cx, "hover_cards", |ui| {
+            segmented(
+                ui,
+                &t,
+                row("hover_cards"),
+                &mut d.hover_cards,
+                &[
+                    (HoverCards::ShortFirst, "Short first", SHORT_FIRST_SAYS),
+                    (
+                        HoverCards::AlwaysFull,
+                        "Always full",
+                        "A card shows its full text at once.",
+                    ),
+                ],
+                true,
+            );
+            None
+        });
+    });
     section(ui, cx, "Files", |ui, cx| {
         let t = cx.t;
         row_ui(ui, cx, "auto_reload", |ui| {
@@ -2058,6 +2264,17 @@ fn cutting(
             "New documents start with these. An open document keeps its own.",
         );
     });
+    section(ui, cx, "Arranging", |ui, cx| {
+        row_ui(ui, cx, "object_distance_mm", |ui| {
+            let (lo, hi) = (*SPACING_MM.start(), *SPACING_MM.end());
+            let field = flatcraft_core::numexpr::Field::length().range(lo, hi);
+            let spec = calc::Number::new(field).unit("mm");
+            let salt = ("flatcraft-settings", OBJECT_DISTANCE);
+            let (r, _) = calc::number(ui, salt, true, &mut d.object_distance_mm, &spec);
+            set_name(ui, &r, OBJECT_DISTANCE);
+            Some(r)
+        });
+    });
     section(ui, cx, "Rolls", |ui, cx| {
         row_ui(ui, cx, "roll_start_gap_mm", |ui| {
             let (lo, hi) = (*ROLL_START_GAP_MM.start(), *ROLL_START_GAP_MM.end());
@@ -2207,6 +2424,7 @@ fn binary_path() -> String {
 fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Agent jobs", |ui, cx| {
         let t = *cx.t;
+        let off = cx.agents_off;
         row_ui(ui, cx, "allow_agent_cuts", |ui| {
             let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start jobs");
             let warn = if d.allow_agent_cuts {
@@ -2218,6 +2436,10 @@ fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
                 egui::Label::new(RichText::new(profiles_window::AGENT_CUTS_WARNING).color(warn))
                     .wrap(),
             );
+            if off {
+                let note = RichText::new(AGENTS_OFF_NOT_SAVED).color(t.warn_text);
+                ui.add(egui::Label::new(note).wrap());
+            }
             Some(r)
         });
     });
@@ -2391,22 +2613,54 @@ fn results(ui: &mut Ui, st: &mut SettingsState, now: Instant, t: &Tokens) {
 
 #[cfg(test)]
 mod tests {
+    use flatcraft_engine::handwriting::hands;
+
     use super::*;
 
-    fn own_model() -> flatcraft_engine::prefs::OwnModel {
-        flatcraft_engine::prefs::OwnModel {
-            file: "0123456789ab.fchw".into(),
+    #[test]
+    fn a_failed_store_says_why_in_plain_words() {
+        use std::io::{Error, ErrorKind};
+        for (kind, plain) in [
+            (ErrorKind::PermissionDenied, "FlatCraft may not write there"),
+            (ErrorKind::StorageFull, "The disk is full"),
+            (ErrorKind::QuotaExceeded, "The disk is full"),
+            (ErrorKind::ReadOnlyFilesystem, "The disk is write protected"),
+            (ErrorKind::NotFound, "Its folder is not there any more"),
+        ] {
+            let system = Error::from(kind).to_string();
+            let line = not_saved(&store_failed(&kind.into()));
+            assert!(
+                line.ends_with(&format!("again. {plain}: {system}")),
+                "{line}"
+            );
+        }
+        assert_eq!(store_failed(&Error::other("odd")), "odd");
+    }
+
+    fn own_hand() -> flatcraft_engine::prefs::HandwritingPrefs {
+        let id = hands::HandId::parse("0123456789ab");
+        let hand = hands::Hand {
+            id: id.clone().unwrap(),
             name: "mine".into(),
             passed: 37,
             tries: 40,
+            sample: None,
+            letters_from: "mine".into(),
+            model: None,
+        };
+        flatcraft_engine::prefs::HandwritingPrefs {
+            last: id,
+            hands: vec![hand],
         }
     }
 
     /// Every key of the preferences file, from the defaults with every
     /// optional field set.
     fn pref_keys() -> Vec<String> {
-        let mut p = Preferences::default();
-        p.handwriting.model = Some(own_model());
+        let p = Preferences {
+            handwriting: own_hand(),
+            ..Preferences::default()
+        };
         let table: toml::Table = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         table.keys().cloned().collect()
     }
@@ -2421,7 +2675,8 @@ mod tests {
             // are what the cards last ran with, kept by the cards themselves;
             // the snapping switches are kept by the ribbon; the last save
             // folder is where a save went (history); the pins' version says
-            // which new buttons they have seen.
+            // which new buttons they have seen; the gap and the turning of
+            // the cut list stand at the foot of the Jobs panel.
             if matches!(
                 key.as_str(),
                 "recent_projects"
@@ -2430,6 +2685,8 @@ mod tests {
                     | "tool_cards"
                     | "last_save_folder"
                     | "ribbon_pins_version"
+                    | "cut_list_gap_mm"
+                    | "cut_list_turn"
             ) {
                 continue;
             }
@@ -2480,6 +2737,7 @@ mod tests {
             recent_details: Vec::new(),
             panel_sections: Default::default(),
             hidden_tips: ["x".to_string()].into(),
+            hover_cards: HoverCards::AlwaysFull,
             mat_color_light: [1, 2, 3],
             mat_color_dark: [4, 5, 6],
             snap: flatcraft_engine::prefs::SnapPrefs {
@@ -2490,10 +2748,10 @@ mod tests {
             offer_save: false,
             last_save_folder: None,
             roll_start_gap_mm: 12.0,
-            handwriting: flatcraft_engine::prefs::HandwritingPrefs {
-                own: true,
-                model: Some(own_model()),
-            },
+            object_distance_mm: 12.0,
+            cut_list_gap_mm: Some(12.0),
+            cut_list_turn: false,
+            handwriting: own_hand(),
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");
@@ -2516,6 +2774,31 @@ mod tests {
         for p in Page::ALL {
             assert!(p.purpose().ends_with('.'));
         }
+    }
+
+    /// Another window added a hand while this one was open.
+    #[test]
+    fn merge_keeps_the_hand_of_another_window() {
+        let base = Preferences::default();
+        let mut draft = base.clone();
+        draft.handwriting = own_hand();
+        let mut stored = base.clone();
+        let theirs = hands::Hand {
+            id: hands::HandId::parse("ba9876543210").unwrap(),
+            ..own_hand().hands[0].clone()
+        };
+        stored.handwriting.add(theirs);
+        merge(&draft, &base, &mut stored);
+        let names: Vec<&str> = (stored.handwriting.hands.iter())
+            .map(|h| &*h.name)
+            .collect();
+        assert_eq!(names, ["mine", "mine 2"]);
+        assert_eq!(stored.handwriting.last, draft.handwriting.last);
+        // Restore page defaults leaves the list alone.
+        let list = stored.handwriting.clone();
+        assert!(!page_differs(Page::Handwriting, &stored));
+        restore_page(Page::Handwriting, &mut stored);
+        assert_eq!(stored.handwriting, list);
     }
 
     #[test]

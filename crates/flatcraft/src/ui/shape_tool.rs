@@ -44,19 +44,19 @@ const PREVIEW_TOLERANCE_MM: f64 = 0.05;
 pub const LAST_KEY: &str = "shapes last";
 
 /// The hover card of the Shapes button.
-pub const SHAPES_CARD: &str = "Draw a shape: a line, rectangle, ellipse, polygon, star or heart. The button starts the one you used last, the arrow shows all six. Shapes stay editable: change their size, corners or points any time.";
+pub const SHAPES_CARD: &str = "Draws a shape: a line, rectangle, ellipse, polygon, star or heart. It stays editable.\nThe button starts the one you used last, the arrow shows all six. Change their size, corners or points any time.";
 
 /// The hover card of the chevron of the Shapes button.
 pub const SHAPES_MENU_CARD: &str = "All six shapes, with their keys. Pick one to draw it.";
 
-pub const LINE_CARD: &str = "Draw a straight line. It starts as a fold line: short cuts with gaps, so the paper bends right there, like the crease of a card. To cut it through, set its Line style to Solid in the Lines section. Shift keeps it in 45 degree steps.";
-pub const RECTANGLE_CARD: &str = "Draw a rectangle. Shift makes a square, Alt draws it from the centre. Corner radius rounds it off.";
+pub const LINE_CARD: &str = "Draws a straight line. It starts as a fold line: short cuts with gaps, so the paper bends right there.\nIt bends like the crease of a card. To cut it through, set its Line style to Solid in the Lines section. Shift keeps it in 45 degree steps.";
+pub const RECTANGLE_CARD: &str = "Draws a rectangle. Shift makes a square, Alt draws it from the centre. Corner radius rounds it off.";
 pub const ELLIPSE_CARD: &str =
-    "Draw an ellipse. Shift makes a circle, Alt draws it from the centre.";
-pub const POLYGON_CARD: &str = "Draw a polygon with 3 to 12 sides: a triangle, a hexagon, a stop sign. Shift keeps it regular.";
-pub const STAR_CARD: &str = "Draw a star with 3 to 20 points. Depth sets how far the points reach in. Shift keeps it regular. Twinkle, twinkle.";
+    "Draws an ellipse. Shift makes a circle, Alt draws it from the centre.";
+pub const POLYGON_CARD: &str = "Draws a polygon with 3 to 12 sides: a triangle, a hexagon, a stop sign. Shift keeps it regular.";
+pub const STAR_CARD: &str = "Draws a star with 3 to 20 points. Depth sets how far the points reach in. Shift keeps it regular. Twinkle, twinkle.";
 pub const HEART_CARD: &str =
-    "Draw a heart. Shift keeps it in a square box. Made with love, cut with a blade.";
+    "Draws a heart. Shift keeps it in a square box. Made with love, cut with a blade.";
 
 /// The icon of a shape kind.
 pub const fn icon(kind: BasicKind) -> Icon {
@@ -403,7 +403,7 @@ fn outline(d: &Drawing, end: Point, mods: egui::Modifiers) -> Option<(Vec<Vec<Po
     let mut lines: Vec<Vec<Point>> = Vec::new();
     for p in flatcraft_engine::basic_shape::paths(&BasicShape::new(d.kind, r.width(), r.height())) {
         let mut start = Point::ZERO;
-        kurbo::flatten(place * p.path, PREVIEW_TOLERANCE_MM, |el| match el {
+        flatcraft_path::flatten::lines(place * p.path, PREVIEW_TOLERANCE_MM, |el| match el {
             kurbo::PathEl::MoveTo(q) => {
                 start = q;
                 lines.push(vec![q]);

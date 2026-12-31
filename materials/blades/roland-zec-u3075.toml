@@ -1,0 +1,9 @@
+# Roland, Cutter Blade Reference Guide 2.0, February 2024. Its drawing
+# shows 58 degrees.
+id = "roland-zec-u3075"
+name = "Roland ZEC-U3075"
+maker = "Roland"
+suits = "thicker material"
+angle_deg = 60.0
+offset_mm = 0.75
+shank_mm = 2.0

@@ -226,7 +226,7 @@ fn notes_and_the_last_good_cut_come_first() {
     // The brief's own words.
     let good = &item(&c, Check::LastGood).message;
     assert!(
-        good.starts_with("Last good cut with this material: force 14, 2 passes, speed 5."),
+        good.starts_with("Last good cut with this material: force 14, 2 passes, speed 10."),
         "{good}"
     );
     assert!(good.contains("You noted: clean edges"), "{good}");
@@ -274,7 +274,7 @@ fn the_last_good_cut_skips_bad_and_unrated_cuts() {
             job.primary().force,
             job.primary().passes
         ),
-        (Some(5), Some(12), Some(1))
+        (Some(10), Some(12), Some(1))
     );
     // Now the job cuts with them: the button says so instead.
     let c = list(&mut s, Symptom::NotThrough);
@@ -289,7 +289,7 @@ fn override_fixes_change_the_job_not_the_preset_in_one_undo_step() {
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
     let preset = serde_json::to_value(resolved(&s, "copy-paper")).unwrap();
     let cases = [
-        (Symptom::NotThrough, Check::Force, "Force +2", "force", 12),
+        (Symptom::NotThrough, Check::Force, "Force +2", "force", 17),
         (
             Symptom::NotThrough,
             Check::Passes,
@@ -297,8 +297,14 @@ fn override_fixes_change_the_job_not_the_preset_in_one_undo_step() {
             "passes",
             2,
         ),
-        (Symptom::NotThrough, Check::Speed, "Slower", "speed", 3),
-        (Symptom::TornOrDragged, Check::Force, "Force -2", "force", 8),
+        (Symptom::NotThrough, Check::Speed, "Slower", "speed", 8),
+        (
+            Symptom::TornOrDragged,
+            Check::Force,
+            "Force -2",
+            "force",
+            13,
+        ),
     ];
     for (symptom, check, label, field, want) in cases {
         let c = list(&mut s, symptom);

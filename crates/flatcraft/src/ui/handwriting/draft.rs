@@ -1,8 +1,9 @@
 //! What a person changed in the Handwriting section and did not write yet.
 //! It is window state: the document changes only when Apply wrote it.
 
-use flatcraft_core::handwriting::Handwriting;
+use flatcraft_core::handwriting::{HandRef, Handwriting};
 use flatcraft_core::text::Align;
+use flatcraft_engine::handwriting::hands::{self, Hands, Whose};
 use flatcraft_engine::handwriting::{Ask, HandwritingDefaults, Target, size_of};
 
 use crate::ui::prepare::{ObjView, Snapshot};
@@ -34,6 +35,9 @@ pub struct Draft {
     pub line_spacing: Option<f64>,
     pub align: Option<Align>,
     pub neatness: Option<f64>,
+    /// The hand that is picked in place of the one it has; for a new
+    /// handwriting every pick, also of the one used last.
+    pub hand: Option<HandRef>,
     /// Why the last try to write it did not work.
     pub failed: Option<String>,
 }
@@ -49,6 +53,7 @@ impl Draft {
             line_spacing: None,
             align: None,
             neatness: None,
+            hand: None,
             failed: None,
         }
     }
@@ -66,6 +71,7 @@ impl Draft {
             || self.line_spacing.is_some()
             || self.align.is_some()
             || self.neatness.is_some()
+            || self.hand.is_some()
     }
 
     /// Forgets the fields that are the same in `sent`, which was written.
@@ -75,12 +81,16 @@ impl Draft {
         self.line_spacing = self.line_spacing.filter(|v| Some(*v) != sent.line_spacing);
         self.align = self.align.filter(|v| Some(*v) != sent.align);
         self.neatness = self.neatness.filter(|v| Some(*v) != sent.neatness);
+        let same = |h: &HandRef| sent.hand.as_ref().is_some_and(|s| s.id == h.id);
+        self.hand = self.hand.take().filter(|h| !same(h));
         self.failed = None;
     }
 
     /// What Apply asks for: only what differs from `o`, the object it is
-    /// for. `None` when nothing does. A new handwriting is always asked for.
-    pub fn ask(&self, o: Option<&ObjView>) -> Option<Ask> {
+    /// for. `None` when nothing does. A new handwriting is always asked for,
+    /// with the hand it shows: another one may be the last by the time it is
+    /// written.
+    pub fn ask(&self, o: Option<&ObjView>, hands: &Hands) -> Option<Ask> {
         let lines = |words: &str| lines_of(words).map(str::to_owned).collect();
         match self.of {
             Of::New { at } => Some(Ask {
@@ -89,6 +99,10 @@ impl Draft {
                 line_spacing: self.line_spacing,
                 align: self.align,
                 neatness: self.neatness,
+                hand: Some(match &self.hand {
+                    Some(hand) => hand.clone(),
+                    None => hands.last().hand.clone(),
+                }),
                 ..Ask::new(Target::New { at })
             }),
             Of::Object(id) => {
@@ -103,6 +117,7 @@ impl Draft {
                     line_spacing: self.line_spacing.filter(|v| *v != h.line_spacing),
                     align: self.align.filter(|v| *v != h.align),
                     neatness: self.neatness.filter(|v| *v != h.neatness),
+                    hand: self.hand.clone(),
                     ..none.clone()
                 };
                 (ask != none).then_some(ask)
@@ -111,7 +126,7 @@ impl Draft {
     }
 
     /// Forgets the changes that `o` has by now.
-    pub(super) fn settle(&mut self, o: &ObjView) {
+    pub(super) fn settle(&mut self, o: &ObjView, hands: &Hands) {
         let Some(h) = &o.handwriting else { return };
         self.words = self.words.take().filter(|w| !says(h, w));
         let size = size_of(h, &o.transform);
@@ -119,6 +134,22 @@ impl Draft {
         self.line_spacing = self.line_spacing.filter(|v| *v != h.line_spacing);
         self.align = self.align.filter(|v| *v != h.align);
         self.neatness = self.neatness.filter(|v| *v != h.neatness);
+        let its_own = |x: &HandRef| matches!(hands::of(h, hands), Whose::Here(y) if y.id == x.id);
+        self.hand = self.hand.take().filter(|x| !its_own(x));
+    }
+
+    /// The hand of `o` with this draft, or of a new handwriting: the one
+    /// that is picked, else the one it has.
+    pub fn whose(&self, o: Option<&ObjView>, hands: &Hands) -> Whose {
+        match (&self.hand, o.and_then(|o| o.handwriting.as_ref())) {
+            // It may be removed since it was picked, or have a new name.
+            (Some(hand), _) => match hands.find(&hand.id) {
+                Some(now) => Whose::Here(now.hand.clone()),
+                None => Whose::NotHere(hand.name.clone()),
+            },
+            (None, Some(h)) => hands::of(h, hands),
+            (None, None) => Whose::Here(hands.last().hand.clone()),
+        }
     }
 }
 
@@ -217,4 +248,15 @@ pub fn picked(snap: &Snapshot) -> Option<&ObjView> {
     }
     let mut selected = snap.selected();
     selected.next().filter(|o| o.handwriting.is_some())
+}
+
+/// The handwritings that are selected together, and nothing else: the
+/// section gives them one hand. Empty for one alone.
+pub fn several(snap: &Snapshot) -> Vec<&ObjView> {
+    if snap.selection.len() < 2 || snap.inside.is_some() {
+        return Vec::new();
+    }
+    let all: Vec<&ObjView> = snap.selected().collect();
+    let only = all.len() == snap.selection.len() && all.iter().all(|o| o.handwriting.is_some());
+    if only { all } else { Vec::new() }
 }

@@ -5,8 +5,8 @@
 
 use flatcraft_core::document::{StepId, Tool};
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
-use flatcraft_device::PlotterProfile;
 use flatcraft_device::profile::imitated_or_self;
+use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
 use serde::{Deserialize, Serialize};
 
 use crate::cutlog;
@@ -14,6 +14,10 @@ use crate::jobs::Setup;
 use crate::machines::{self, GoneTool, Machine, MachineId, MachineKind, Machines};
 use crate::materials::material_machine_of;
 use crate::session::Session;
+
+mod blade_question;
+
+pub use blade_question::{ANSWERED, BLADE_TIP, BladeOfJob, BladeQuestion, BladeSet, PickedBlade};
 
 /// The id of the blade that is there on a plotter without a material
 /// machine file, where cuts have no blade id.
@@ -153,9 +157,11 @@ impl MachineTool {
     }
 
     /// Whether the list itself says that this blade has no numbered cap: the
-    /// person said so, or added it and said nothing.
-    pub(crate) fn has_no_cap(&self) -> bool {
-        self.is_blade() && !(self.numbered_cap).unwrap_or_else(|| !is_added_blade(&self.id))
+    /// person said so, or said nothing about a blade that was added or that
+    /// has one `only_if_said`.
+    pub(crate) fn has_no_cap(&self, only_if_said: bool) -> bool {
+        let unless_said = !only_if_said && !is_added_blade(&self.id);
+        self.is_blade() && !self.numbered_cap.unwrap_or(unless_said)
     }
 
     // A right value takes the place of a damaged one: never both.
@@ -207,6 +213,15 @@ pub enum NewTool {
         numbered_cap: bool,
         name: String,
     },
+    /// A blade picked by name: `blade` is its id in the blade files, which
+    /// know its angle, or that nobody can say it. The tool keeps the name,
+    /// the angle and the offset, and no link to the file.
+    Named {
+        blade: String,
+        offset_mm: f64,
+        numbered_cap: bool,
+        name: String,
+    },
     Pen {
         name: String,
         speed: u8,
@@ -238,19 +253,23 @@ pub enum ToolField {
 
 impl Machine {
     /// Whether nothing says yet which blade is there: no blade of the list
-    /// has an angle, and the person added none. The first blade that is
-    /// added asks for it.
-    pub fn asks_first_blade(&self) -> bool {
+    /// has an angle or was picked by its name, and the person added none. The
+    /// first blade that is added asks for it.
+    pub fn asks_first_blade(&self, data: &flatcraft_materials::Materials) -> bool {
+        // One picked by name can have no angle: then it has an offset, and a
+        // name that is not one FlatCraft gives a blade it does not know.
+        let by_name = |t: &MachineTool| t.offset_mm.is_some() && !t.has_given_name(data);
         (self.tools.iter().filter(|t| t.is_blade()))
-            .all(|t| t.angle_deg.is_none() && !is_added_blade(&t.id))
+            .all(|t| t.angle_deg.is_none() && !is_added_blade(&t.id) && !by_name(t))
     }
-}
 
-/// An offset a manual names, and the line that says which one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NamedOffset {
-    pub offset_mm: f64,
-    pub source: String,
+    /// Takes `tools` as the list. FlatCraft 0.4.0 drops the list and keeps
+    /// `blade`: one that names no tool says nothing about the tools of now.
+    fn take_list(&mut self, tools: Vec<MachineTool>) {
+        self.tools = tools;
+        self.blade = self.blade.take().filter(|id| self.tool(id).is_some());
+        self.pen_in = self.pen_in.take().filter(|id| self.tool(id).is_some());
+    }
 }
 
 /// All a machine says about the tool in it: `Machine.blade` and `pen_in`,
@@ -307,7 +326,8 @@ fn checked_angle(deg: f64) -> Result<f64, String> {
     }
 }
 
-fn checked_offset(mm: f64) -> Result<f64, String> {
+/// The offset `mm` of a blade when it can be one, else why not.
+pub fn checked_offset(mm: f64) -> Result<f64, String> {
     if mm > 0.0 && mm <= MAX_HOST_OFFSET_MM {
         Ok(mm)
     } else {
@@ -315,6 +335,27 @@ fn checked_offset(mm: f64) -> Result<f64, String> {
             "The offset goes above 0 and up to {MAX_HOST_OFFSET_MM} mm."
         ))
     }
+}
+
+/// Half of `offset_mm` when that is 0.9 or 1.5 on a Silhouette that
+/// FlatCraft steers: that is how thick such a blade is, and its offset is
+/// half of it. `None` on every other plotter, where a blade can
+/// really have 0.9.
+pub fn half_of_blade_size(preset: &PlotterProfile, offset_mm: f64) -> Option<f64> {
+    if !is_silhouette(preset)
+        || !matches!(preset.knife_compensation, KnifeCompensation::Host { .. })
+    {
+        return None;
+    }
+    let mut sizes = [0.9, 1.5].into_iter();
+    sizes
+        .find(|s| (s - offset_mm).abs() < 1e-6)
+        .map(|s| s / 2.0)
+}
+
+/// A Silhouette, or an own copy of one: they are the plotters that speak GPGL.
+fn is_silhouette(preset: &PlotterProfile) -> bool {
+    matches!(preset.protocol, Protocol::Gpgl { .. })
 }
 
 /// `value` inside `range`, the preset's speed or force (`what`).
@@ -416,7 +457,7 @@ fn list_before(
         tools.insert(0, blade_there(s, m, first_angle));
     } else if let Some(deg) = first_angle
         && for_blade
-        && m.asks_first_blade()
+        && m.asks_first_blade(&s.materials.data)
         && let Some(at) = tools.iter().position(MachineTool::is_blade)
     {
         let name = blade_name(deg);
@@ -433,7 +474,22 @@ fn list_before(
 
 /// The tool `new` without its name, checked against the preset of its
 /// machine; and the name it asks for.
-fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, String), String> {
+fn checked_new(
+    s: &Session,
+    new: NewTool,
+    preset: &PlotterProfile,
+) -> Result<(MachineTool, String), String> {
+    let blade = |angle_deg, offset_mm, numbered_cap: bool| {
+        Ok::<_, String>(MachineTool {
+            id: tool_id(BLADE),
+            kind: BLADE.into(),
+            angle_deg,
+            offset_mm: Some(checked_offset(offset_mm)?),
+            // An added blade has none unless the person says so.
+            numbered_cap: numbered_cap.then_some(true),
+            ..MachineTool::default()
+        })
+    };
     Ok(match new {
         NewTool::Blade {
             numbered_cap,
@@ -441,16 +497,17 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
             offset_mm,
             name,
         } => {
-            let tool = MachineTool {
-                id: tool_id(BLADE),
-                kind: BLADE.into(),
-                angle_deg: Some(checked_angle(angle_deg)?),
-                offset_mm: Some(checked_offset(offset_mm)?),
-                // An added blade has none unless the person says so.
-                numbered_cap: numbered_cap.then_some(true),
-                ..MachineTool::default()
-            };
-            (tool, name)
+            let angle = checked_angle(angle_deg)?;
+            (blade(Some(angle), offset_mm, numbered_cap)?, name)
+        }
+        NewTool::Named {
+            blade: id,
+            offset_mm,
+            numbered_cap,
+            name,
+        } => {
+            let angle = s.named_blade(&id)?.angle_deg;
+            (blade(angle, offset_mm, numbered_cap)?, name)
         }
         NewTool::Pen { name, speed, force } => {
             let tool = MachineTool {
@@ -665,7 +722,7 @@ impl Session {
             if machines::kind(&preset) == MachineKind::Export {
                 return Err("FlatCraft does not drive this machine, so it has no tools.".into());
             }
-            let (mut tool, name) = checked_new(new, &preset)?;
+            let (mut tool, name) = checked_new(s, new, &preset)?;
             let first = !m.tools.iter().any(MachineTool::is_blade);
             if first {
                 s.no_job_cuts(machine)?;
@@ -677,11 +734,7 @@ impl Session {
                 tool.set_new_at(cutlog::now());
             }
             let id = tool.id.clone();
-            m.tools = tools;
-            // FlatCraft 0.4.0 drops the list and keeps `blade`: one that
-            // names no tool says nothing about the tools of now.
-            m.blade = m.blade.take().filter(|id| m.tool(id).is_some());
-            m.pen_in = m.pen_in.take().filter(|id| m.tool(id).is_some());
+            m.take_list(tools);
             m.tools.push(tool);
             if first {
                 // From now on each blade has its own.
@@ -898,6 +951,18 @@ impl Session {
                 ],
                 name,
             ),
+            NewTool::Named {
+                blade,
+                offset_mm,
+                numbered_cap: _,
+                name,
+            } => (
+                [
+                    (ToolField::Angle, self.named_blade(blade).err()),
+                    (ToolField::Offset, checked_offset(*offset_mm).err()),
+                ],
+                name,
+            ),
             NewTool::Pen { name, speed, force } => (
                 [
                     (
@@ -914,7 +979,7 @@ impl Session {
         };
         let wrong = values.into_iter().find_map(|(f, why)| Some((f, why?)));
         wrong.or_else(|| {
-            let for_blade = matches!(new, NewTool::Blade { .. });
+            let for_blade = !matches!(new, NewTool::Pen { .. });
             let tools = list_before(self, m, first_angle_deg, for_blade);
             let why = checked_name(&tools, name, None).err()?;
             Some((ToolField::Name, why))
@@ -956,10 +1021,36 @@ impl Session {
             })
     }
 
-    /// The offset a manual names for a blade of `angle_deg` on the plotter
-    /// preset `preset` (or on one it was copied from). `None` when no
-    /// manual we know names one: then nothing is guessed.
-    pub fn named_offset(&self, preset: &str, angle_deg: f64) -> Option<NamedOffset> {
+    /// The blade to pick by name with the id `id`.
+    pub fn named_blade(&self, id: &str) -> Result<&flatcraft_materials::model::Blade, String> {
+        let blade = self.materials.data.blade(id);
+        blade.filter(|b| b.maker.is_some()).ok_or_else(|| {
+            "This blade is not on the list of blades any more. Pick another one.".into()
+        })
+    }
+
+    /// Half of the offset of `tool` when that looks like the size of the
+    /// blade ([`half_of_blade_size`]). `None` for a blade picked by name
+    /// that really has it.
+    pub fn half_for_tool(&self, machine: &MachineId, tool: &str) -> Option<f64> {
+        let m = self.machines.get(machine)?;
+        let blade = m.tool(tool)?;
+        let mm = blade.offset_mm?;
+        let half = half_of_blade_size(&preset_of(self, m).ok()?, mm)?;
+        let mut named = self.materials.data.named_blades();
+        // The tool keeps no link to its entry, only the name it got from it,
+        // and a second one is called "... 2": so the start of the name is
+        // enough. The offset has to fit as well.
+        let has_it = named.any(|b| {
+            blade.name.starts_with(&b.name) && b.offset_mm.is_some_and(|o| (o - mm).abs() < 1e-6)
+        });
+        (!has_it).then_some(half)
+    }
+
+    /// The offset in mm the blade files name for a blade of `angle_deg` on
+    /// the plotter preset `preset` (or on one it was copied from). `None`
+    /// when they name none: then nothing is guessed.
+    pub fn named_offset(&self, preset: &str, angle_deg: f64) -> Option<f64> {
         let infos = self.profiles.plotters();
         let preset = imitated_or_self(preset);
         self.materials
@@ -971,9 +1062,6 @@ impl Session {
                 let mut ids = o.profiles.iter();
                 ids.any(|id| machines::follows(&infos, preset, id))
             })
-            .map(|o| NamedOffset {
-                offset_mm: o.offset_mm,
-                source: o.source.clone(),
-            })
+            .map(|o| o.offset_mm)
     }
 }

@@ -1,7 +1,8 @@
-//! The Handwriting page of Settings: a picked file is checked beside the
-//! window, only Apply or OK make its model write, and every other way out
-//! leaves everything as it was. The files are tiny networks of random
-//! numbers, so the tests hand in the measuring.
+//! The Handwriting page of Settings, its files and samples: a picked file is
+//! checked beside the window, only Apply or OK keep its model, and every
+//! other way out leaves everything as it was. The files are tiny networks of
+//! random numbers, so the tests hand in the measuring. The list itself is in
+//! `settings_hands.rs`.
 
 use crate::common;
 
@@ -13,47 +14,69 @@ use std::time::Instant;
 use common::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::settings_handwriting::{self as page, *};
+use flatcraft::ui::settings_handwriting::*;
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS};
 use flatcraft_core::document::ObjectId;
+use flatcraft_engine::handwriting::hands::HandId;
 use flatcraft_engine::handwriting::own::{self, Control, Measure, Readable};
-use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Ready, Strokes};
+use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Ready, Strokes, sample};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
-const RESULT: &str = "37 of 40 test words could be read. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal.";
+pub(crate) const RESULT: &str = "37 of 40 test words could be read";
 
-fn fixture(name: &str) -> PathBuf {
+pub(crate) fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../flatcraft-engine/tests/fixtures")
         .join(name)
 }
 
-/// The measuring. While it is `held` it says that it began, and waits until
-/// the test lets it go on or somebody stops it.
-struct Meter {
-    held: Arc<Mutex<bool>>,
-    begun: Receiver<()>,
-    go: Sender<()>,
-    /// The check saw that it was stopped.
-    stopped: Receiver<()>,
+/// The fixture as a file of its own for `name`: the same networks, with the
+/// name as the comment at the end of the zip. Another file is another hand.
+pub(crate) fn file_for(fixture_name: &str, name: &str) -> Vec<u8> {
+    let mut bytes = std::fs::read(fixture(fixture_name)).unwrap();
+    let end = bytes.len() - 2;
+    assert_eq!(bytes[end..], [0, 0], "it has a comment already");
+    bytes.truncate(end);
+    bytes.extend((name.len() as u16).to_le_bytes());
+    bytes.extend(name.as_bytes());
+    bytes
 }
 
-struct Desk {
-    dir: tempfile::TempDir,
-    s: SharedSession,
-    h: AppHarness,
-    picker: FakePicker,
-    meter: Meter,
+/// The measuring. While it is `held` it says that it began, and waits until
+/// the test lets it go on or somebody stops it.
+pub(crate) struct Meter {
+    pub(crate) held: Arc<Mutex<bool>>,
+    pub(crate) begun: Receiver<()>,
+    pub(crate) go: Sender<()>,
+    /// The check saw that it was stopped.
+    pub(crate) stopped: Receiver<()>,
+}
+
+pub(crate) struct Desk {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) s: SharedSession,
+    pub(crate) h: AppHarness,
+    pub(crate) picker: FakePicker,
+    pub(crate) meter: Meter,
 }
 
 /// A window whose built-in model is `built_in`.
-fn desk_with(built_in: Handwriter, dir: tempfile::TempDir, s: SharedSession) -> Desk {
+pub(crate) fn desk_with(built_in: Handwriter, dir: tempfile::TempDir, s: SharedSession) -> Desk {
+    desk_sized(built_in, dir, s, [1400.0, 900.0])
+}
+
+pub(crate) fn desk_sized(
+    built_in: Handwriter,
+    dir: tempfile::TempDir,
+    s: SharedSession,
+    size: [f32; 2],
+) -> Desk {
     s.lock().unwrap().set_handwriter(built_in);
     let picker = FakePicker::default();
-    let mut h = harness_steps(&dir, s.clone(), 8, {
+    let mut h = harness_sized(&dir, s.clone(), size, 8, {
         let picker = picker.clone();
         |app| app.with_file_picker(picker)
     });
@@ -99,14 +122,14 @@ fn desk_with(built_in: Handwriter, dir: tempfile::TempDir, s: SharedSession) -> 
     }
 }
 
-fn desk() -> Desk {
+pub(crate) fn desk() -> Desk {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     desk_with(Handwriter::from_file(fixture("tiny.fchw")), dir, s)
 }
 
 impl Desk {
-    fn open(&mut self) {
+    pub(crate) fn open(&mut self) {
         self.h
             .get_by_role_and_label(Role::Button, "Settings")
             .click();
@@ -118,31 +141,32 @@ impl Desk {
     }
 
     /// Goes to a page, whatever still runs.
-    fn tab(&mut self, page: &str) {
+    pub(crate) fn tab(&mut self, page: &str) {
         self.h.get_by_role_and_label(Role::Tab, page).click();
         self.h.step();
         self.h.step();
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         settle(&mut self.h);
     }
 
-    fn click(&mut self, name: &str) {
+    pub(crate) fn click(&mut self, name: &str) {
         self.h.get_by_label(name).click();
         self.settle();
     }
 
-    fn has(&self, text: &str) -> bool {
+    pub(crate) fn has(&self, text: &str) -> bool {
+        let text = &flatcraft::ui::groups::full(text);
         self.h.query_by_label(text).is_some()
     }
 
-    fn on(&self, name: &str) -> bool {
+    pub(crate) fn on(&self, name: &str) -> bool {
         !self.h.get_by_label(name).accesskit_node().is_disabled()
     }
 
     /// Runs frames until `there`.
-    fn until(&mut self, what: &str, there: impl Fn(&Self) -> bool) {
+    pub(crate) fn until(&mut self, what: &str, there: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !there(self) {
             assert!(start.elapsed() < WORKER_TIMEOUT, "it never came: {what}");
@@ -152,7 +176,8 @@ impl Desk {
     }
 
     /// The hover card of `name` says `text`.
-    fn card_says(&mut self, name: &str, text: &str) -> bool {
+    pub(crate) fn card_says(&mut self, name: &str, text: &str) -> bool {
+        let text = &flatcraft::ui::groups::full(text);
         self.h.get_by_label(name).hover();
         for _ in 0..6 {
             self.h.step();
@@ -163,24 +188,30 @@ impl Desk {
         found
     }
 
-    /// Clicks Pick file and picks the fixture under the name `name`.
-    fn pick(&mut self, from: &str, name: &str) -> PathBuf {
+    /// Clicks Add handwriting and picks the fixture under the name `name`.
+    pub(crate) fn pick(&mut self, from: &str, name: &str) -> PathBuf {
         let folder = self.dir.path().join("downloads");
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(name);
-        std::fs::copy(fixture(from), &file).unwrap();
+        std::fs::write(&file, file_for(from, name)).unwrap();
         self.pick_this(&file);
         file
     }
 
-    fn pick_this(&mut self, file: &Path) {
+    pub(crate) fn pick_this(&mut self, file: &Path) {
         self.picker.answers.lock().unwrap().push(file.into());
-        self.h.get_by_label(PICK).click();
-        self.h.step();
-        self.h.step();
+        self.add();
     }
 
-    fn checked(&mut self) {
+    /// Clicks Add handwriting, and the first file is checked.
+    pub(crate) fn add(&mut self) {
+        self.h.get_by_label(ADD).click();
+        for _ in 0..3 {
+            self.h.step();
+        }
+    }
+
+    pub(crate) fn checked(&mut self) {
         self.until("the end of the check", |d| {
             !app(&d.h).ui.settings.handwriting.checking()
         });
@@ -188,7 +219,7 @@ impl Desk {
     }
 
     /// Picks a file whose check waits.
-    fn pick_held(&mut self) {
+    pub(crate) fn pick_held(&mut self) {
         *self.meter.held.lock().unwrap() = true;
         self.pick("writer.pth", "mine.pth");
         self.meter.begun.recv_timeout(WORKER_TIMEOUT).unwrap();
@@ -196,7 +227,7 @@ impl Desk {
         assert!(app(&self.h).ui.settings.handwriting.checking());
     }
 
-    fn models(&self) -> Vec<String> {
+    pub(crate) fn models(&self) -> Vec<String> {
         let Ok(all) = std::fs::read_dir(self.dir.path().join("handwriting")) else {
             return Vec::new();
         };
@@ -205,83 +236,84 @@ impl Desk {
             .collect()
     }
 
-    fn choice(&self) -> HandwritingPrefs {
+    pub(crate) fn choice(&self) -> HandwritingPrefs {
         let stored = Preferences::load(self.dir.path()).handwriting;
         assert_eq!(self.s.lock().unwrap().prefs.handwriting, stored);
         stored
     }
 
-    fn sample_done(&mut self) {
-        self.until("the sample", |d| {
-            !app(&d.h).ui.settings.handwriting.busy() && !d.has(SAMPLE_WAITS)
+    /// The names in the stored list.
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.choice().hands.into_iter().map(|h| h.name).collect()
+    }
+
+    pub(crate) fn samples_done(&mut self) {
+        self.until("the samples", |d| {
+            !app(&d.h).ui.hand_samples.busy()
+                && d.h.query_all_by_label(SAMPLE_WAITS).count() == 0
+                && d.h.query_all_by_label(SAMPLE_WRITES).count() == 0
         });
     }
 
-    /// An agent writes a line; the name of the model that wrote it.
-    fn hand(&mut self) -> String {
+    /// An agent writes a line with the hand `name`; the name of the model
+    /// that wrote it.
+    pub(crate) fn writes(&mut self, name: &str) -> String {
         self.until("the turn to write", |d| {
             d.s.lock().unwrap().handwriter.busy().is_none()
         });
         let mut s = self.s.lock().unwrap();
-        let params = json!({ "lines": ["abc"], "at": { "x": 40.0, "y": 60.0 } });
+        let params = json!({ "lines": ["abc"], "at": { "x": 40.0, "y": 60.0 }, "hand": name });
         let r = s
             .execute("object.handwriting", params, Origin::Agent)
             .unwrap();
         let o = s.doc().document.get(ObjectId(r["id"].as_u64().unwrap()));
-        o.unwrap().handwriting.as_ref().unwrap().lines[0]
-            .model
-            .clone()
+        let model = &o.unwrap().handwriting.as_ref().unwrap().lines[0].model;
+        let hand = HandId::parse(model).map(|id| s.prefs.handwriting.find(&id).unwrap());
+        hand.map_or(model, |h| &h.letters_from).clone()
     }
 }
 
 // ------------------------------------------------- pick, Cancel, OK
 
 #[test]
-fn ok_switches_the_hand() {
+fn ok_adds_the_hand() {
     let mut d = desk();
-    assert_eq!(d.hand(), "tiny");
+    assert_eq!(d.writes("Built-in"), "tiny");
     let was = d.s.lock().unwrap().doc().document.objects[0].clone();
     d.open();
-    assert!(!d.on("Model: My own model"));
-    assert!(d.card_says("Model: My own model", PICK_FIRST));
     assert!(!d.on("Apply"));
-
     d.pick("writer.pth", "My hand.pth");
     d.checked();
     assert!(d.has(RESULT) && d.has("My hand"));
-    assert!(d.on("Model: My own model"));
     let request = d.picker.requests.lock().unwrap()[0].clone();
-    assert_eq!(request.filters[0].1, ["pth"]);
+    assert_eq!(request.filters[0].1, ["fchw", "pth"]);
+    assert_eq!(*d.picker.kinds.lock().unwrap(), ["pick_files"]);
     // Nothing counts before OK.
     assert_eq!(d.choice(), HandwritingPrefs::default());
-    assert_eq!(d.hand(), "tiny");
 
     d.click("OK");
     assert!(!app(&d.h).ui.show_settings);
-    let choice = d.choice();
-    assert_eq!(choice.chosen().unwrap().name, "My hand");
-    assert_eq!(d.hand(), "My hand");
+    assert_eq!(d.names(), ["My hand"]);
+    // The one used last stays the one used last.
+    assert!(d.choice().last.is_none());
+    assert_eq!(d.writes("My hand"), "My hand");
     assert!(d.s.lock().unwrap().doc().document.objects[0].shares_with(&was));
-
-    // It is there again, and Built-in is a click away.
     d.open();
-    assert!(d.has(RESULT) && d.has("My hand"));
-    d.click("Model: Built-in");
-    d.click("OK");
-    assert_eq!(d.hand(), "tiny");
-    assert_eq!(d.choice().model, choice.model);
-    own::sweep(d.dir.path(), &[]);
-    assert_eq!(d.models().len(), 1, "for the way back");
+    assert!(d.has(RESULT) && d.has("My hand") && !d.on("Apply"));
+    own::sweep(d.dir.path());
+    assert_eq!(d.models().len(), 1);
 }
 
 #[test]
-fn cancel_keeps_the_model_in_use() {
+fn cancel_leaves_no_model() {
     for how in ["Cancel", CLOSE_NAME, "escape"] {
         let mut d = desk();
         d.open();
-        d.pick("writer.pth", "mine.pth");
+        d.pick("writer.pth", "one.pth");
         d.checked();
-        assert_eq!(d.models().len(), 1, "{how}");
+        d.pick("writer.pth", "two.pth");
+        d.checked();
+        assert_eq!(d.models().len(), 2, "{how}");
         match how {
             "escape" => {
                 d.h.key_press(egui::Key::Escape);
@@ -292,71 +324,40 @@ fn cancel_keeps_the_model_in_use() {
         assert!(!app(&d.h).ui.show_settings, "{how}");
         d.until("the sweep", |d| d.models().is_empty());
         assert_eq!(d.choice(), HandwritingPrefs::default(), "{how}");
-        assert_eq!(d.hand(), "tiny", "{how}");
         // Opened again, nothing of it is left.
         d.open();
-        assert!(!d.has(RESULT) && !d.on("Model: My own model"), "{how}");
+        assert!(!d.has(RESULT) && !d.on("Apply"), "{how}");
     }
-}
-
-#[test]
-fn a_second_pick_forgets_the_first() {
-    let mut d = desk();
-    d.open();
-    d.pick("writer.pth", "one.pth");
-    d.checked();
-    let one = d.models();
-    d.pick("writer.pth", "two.pth");
-    d.checked();
-    d.until("the sweep", |d| d.models().len() == 1);
-    assert_ne!(d.models(), one);
-    // The very same file once more is still one model.
-    let two = d.models();
-    d.pick("writer.pth", "two.pth");
-    d.checked();
-    d.click("Apply");
-    assert!(app(&d.h).ui.show_settings);
-    d.settle();
-    assert_eq!(d.models(), two);
-    assert_eq!(d.hand(), "two");
-    // A new one takes its place, and the old one goes after Apply only.
-    d.pick("writer.pth", "three.pth");
-    d.checked();
-    own::sweep(d.dir.path(), &[]);
-    assert_eq!(d.models().len(), 2);
-    d.click("OK");
-    d.until("the sweep", |d| d.models().len() == 1);
-    assert_ne!(d.models(), two);
-    assert_eq!(d.hand(), "three");
 }
 
 /// Another FlatCraft starts with the same config folder and cleans up.
 #[test]
-fn another_window_leaves_a_picked_model_alone() {
+fn another_window_leaves_picked_models_alone() {
     let mut d = desk();
     d.open();
-    d.pick("writer.pth", "mine.pth");
+    d.pick("writer.pth", "one.pth");
     d.checked();
-    own::sweep(d.dir.path(), &[]);
+    d.pick("writer.pth", "two.pth");
+    d.checked();
+    own::sweep(d.dir.path());
     d.click("OK");
-    assert_eq!(d.models().len(), 1);
-    assert_eq!(d.hand(), "mine");
+    assert_eq!(d.models().len(), 2);
+    assert_eq!(d.writes("one"), "one");
+    assert_eq!(d.writes("two"), "two");
 }
 
-/// The choice was lost with the preferences: whatever the person does with
-/// other files, the only copy stays until a model is chosen.
+/// The list was lost with the preferences: whatever the person does with
+/// other files, the only copy stays.
 #[test]
-fn a_cancelled_pick_leaves_the_lost_choice_alone() {
+fn a_cancelled_pick_leaves_a_lost_hand_alone() {
     let mut d = desk();
     d.open();
     d.pick("writer.pth", "mine.pth");
     d.checked();
     d.click("OK");
     let mine = d.models();
-    d.s.lock()
-        .unwrap()
-        .update_prefs(|p| p.handwriting = HandwritingPrefs::default())
-        .unwrap();
+    std::fs::remove_file(d.dir.path().join("preferences.toml")).unwrap();
+    d.s.lock().unwrap().prefs = Preferences::load(d.dir.path());
     d.open();
     // The same file again, and another one: only that one goes.
     d.pick("writer.pth", "mine.pth");
@@ -365,50 +366,42 @@ fn a_cancelled_pick_leaves_the_lost_choice_alone() {
     d.checked();
     assert_eq!(d.models().len(), 2);
     d.click("Cancel");
-    d.until("the sweep", |d| d.models().len() == 1);
+    d.until("the sweep", |d| d.models().len() <= 1);
+    // All of it, whatever the one beside the window still has to do.
+    own::sweep(d.dir.path());
     assert_eq!(d.models(), mine);
 }
 
 #[test]
-fn a_lost_model_picked_again_works_at_once() {
+fn a_lost_model_added_again_works_at_once() {
     let mut d = desk();
     d.open();
     d.pick("writer.pth", "mine.pth");
     d.checked();
     d.click("OK");
-    std::fs::remove_file(d.dir.path().join("handwriting").join(&d.models()[0])).unwrap();
+    // Another model is in memory when the file gets lost.
+    let looks = d.s.lock().unwrap().handwriter.take_for_sample().unwrap();
+    sample(&looks, None, "abc").unwrap();
+    drop(looks);
+    let id = d.choice().hands[0].id.clone();
+    std::fs::remove_file(own::path(d.dir.path(), &id)).unwrap();
     d.s.lock().unwrap().follow_hand();
-    let ready = |d: &Desk| d.s.lock().unwrap().handwriter.ready();
+    let ready = {
+        let id = id.clone();
+        move |d: &Desk| d.s.lock().unwrap().handwriter.ready_with(Some(&id))
+    };
     assert!(matches!(ready(&d), Ready::OwnBroken(_)));
-    // Without the sample, which would load the model too.
-    let turn = d.s.lock().unwrap().handwriter.take(Origin::Agent).unwrap();
     d.open();
+    assert!(d.has(OWN_LOST) && d.card_says(OWN_LOST, OWN_LOST_CARD));
     d.pick("writer.pth", "mine.pth");
     d.checked();
-    // It is the stored choice: there is nothing to apply.
+    assert!(!d.has(OWN_LOST) && d.has(RESULT));
+    assert!(d.has(&listed("mine.pth", "mine")));
+    // It is in the stored list: there is nothing to apply.
     assert!(!d.on("Apply"));
-    assert_eq!(ready(&d), Ready::NotLoaded);
-    drop(turn);
+    assert!(!matches!(ready(&d), Ready::OwnBroken(_)));
     d.click("OK");
-    assert_eq!(d.hand(), "mine");
-}
-
-/// After Apply the window needs the new model, and the old one no more.
-#[test]
-fn apply_lets_the_old_model_go() {
-    let mut d = desk();
-    d.open();
-    d.pick("writer.pth", "one.pth");
-    d.checked();
-    d.click("OK");
-    let one = d.models();
-    d.open();
-    d.pick("writer.pth", "two.pth");
-    d.checked();
-    d.click("Apply");
-    assert!(app(&d.h).ui.show_settings);
-    d.until("the sweep", |d| d.models().len() == 1);
-    assert_ne!(d.models(), one);
+    assert_eq!(d.writes("mine"), "mine");
 }
 
 // ------------------------------------------------- the check
@@ -418,20 +411,20 @@ fn stop_ends_the_check() {
     let mut d = desk();
     d.open();
     d.pick_held();
-    assert!(d.has(CHECKING) && d.has(PROGRESS));
-    assert!(!d.on(PICK) && d.card_says(PICK, CHECK_RUNS));
+    assert!(d.has("Checking mine.pth. This can take a minute.") && d.has(PROGRESS));
+    assert!(!d.on(ADD) && d.card_says(ADD, CHECK_RUNS));
     assert!(!d.on("OK") && d.card_says("OK", OK_WAITS));
     d.click(STOP);
     d.meter.stopped.recv_timeout(WORKER_TIMEOUT).unwrap();
-    assert!(d.has(page::STOPPED) && !d.has(CHECKING));
-    assert!(d.on(PICK) && d.on("OK"));
+    assert!(d.has(STOPPED) && !d.has(PROGRESS));
+    assert!(d.on(ADD) && d.on("OK"));
     assert!(!d.has(REPORT), "a stop is no fault of the file");
-    assert!(!d.on("Model: My own model") && !d.on("Apply"));
+    assert!(!d.on("Apply"));
     // The next one works.
     *d.meter.held.lock().unwrap() = false;
     d.pick("writer.pth", "mine.pth");
     d.checked();
-    assert!(d.has(RESULT) && !d.has(page::STOPPED));
+    assert!(d.has(RESULT) && !d.has(STOPPED));
 }
 
 #[test]
@@ -451,7 +444,7 @@ fn closing_the_window_ends_the_check() {
         assert!(!app(&d.h).ui.settings.handwriting.checking(), "{how}");
         *d.meter.held.lock().unwrap() = false;
         d.open();
-        assert!(!d.has(CHECKING) && !d.has(page::STOPPED), "{how}");
+        assert!(!d.has(PROGRESS) && !d.has(STOPPED), "{how}");
         assert!(d.models().is_empty(), "{how}");
         assert_eq!(d.choice(), HandwritingPrefs::default(), "{how}");
     }
@@ -472,7 +465,7 @@ fn apply_and_other_pages_leave_the_check_alone() {
     assert_eq!(d.choice(), HandwritingPrefs::default());
     d.click("OK");
     assert!(Preferences::load(d.dir.path()).auto_reload);
-    assert_eq!(d.hand(), "mine");
+    assert_eq!(d.writes("mine"), "mine");
 }
 
 #[test]
@@ -483,9 +476,9 @@ fn a_refused_file_says_why_and_can_be_reported() {
     std::fs::write(&file, b"Dear diary").unwrap();
     d.pick_this(&file);
     d.checked();
-    let why = "This is not a model file from Ductus. The model in use stays.";
+    let why = "Secret name.pth: This is not a model file from Notedown, Gargot or Ductus. The list stays as it is.";
     assert!(d.has(why));
-    assert!(!d.on("Apply") && !d.on("Model: My own model"));
+    assert!(!d.on("Apply"));
     let urls = capture(&mut d.h, |h| {
         h.get_by_label(REPORT).click();
         settle(h);
@@ -500,9 +493,12 @@ fn a_refused_file_says_why_and_can_be_reported() {
         settle(h);
     })
     .urls();
-    assert_eq!(urls, [DUCTUS_URL]);
+    assert_eq!(
+        urls,
+        ["https://github.com/jordiboehme/gargot#teach-it-your-hand"]
+    );
     // A dialog that is closed changes nothing.
-    d.click(PICK);
+    d.click(ADD);
     assert!(d.has(why));
     d.pick("writer.pth", "mine.pth");
     d.checked();
@@ -517,35 +513,78 @@ fn without_the_built_in_model_it_asks_for_two_files() {
     let s = session(&dir);
     let mut d = desk_with(Handwriter::none(), dir, s);
     d.open();
-    d.sample_done();
-    assert!(d.has(NO_BUILT_IN) && d.has(NO_SAMPLE));
-    let writer = d.pick("writer.pth", "pretrained_model.pth");
-    d.settle();
-    assert!(!app(&d.h).ui.settings.handwriting.checking());
-    assert!(d.has(&now_the_reader(&writer)) && !d.has(NO_BUILT_IN));
+    assert!(d.has(NO_BUILT_IN) && d.has(BUILT_IN_BROKEN));
+    assert!(NO_BUILT_IN.contains(".fchw file from Notedown or Gargot"));
+    assert!(!d.has(SAMPLE_WAITS));
+    d.pick("writer.pth", "pretrained_model.pth");
+    d.checked();
+    assert!(!d.has(NO_BUILT_IN));
     assert!(
         d.has("First file: pretrained_model.pth. Now pick the one that reads (recognizer.pth).")
     );
+    *d.meter.held.lock().unwrap() = true;
     d.pick("reader.pth", "recognizer.pth");
+    d.meter.begun.recv_timeout(WORKER_TIMEOUT).unwrap();
+    d.h.step();
+    // The hand comes from the one that writes.
+    assert!(d.has(&checking("pretrained_model.pth", 1, 1)));
+    d.meter.go.send(()).unwrap();
     d.checked();
+    *d.meter.held.lock().unwrap() = false;
     assert!(d.has(RESULT) && d.has("pretrained_model"));
     assert!(!d.has(NO_BUILT_IN), "it is done");
     let titles: Vec<String> = (d.picker.requests.lock().unwrap().iter())
         .map(|r| r.title.clone())
         .collect();
-    assert!(titles[0].contains("pretrained_model.pth") && titles[1].contains("recognizer.pth"));
+    assert_eq!(
+        titles,
+        [
+            "Add handwriting",
+            "Pick the file that reads (recognizer.pth)"
+        ]
+    );
     d.click("OK");
-    assert_eq!(d.hand(), "pretrained_model");
+    assert_eq!(d.writes("pretrained_model"), "pretrained_model");
 
     // The wrong way round, it starts over.
     d.open();
     d.pick("reader.pth", "recognizer.pth");
+    d.checked();
     d.pick("writer.pth", "pretrained_model.pth");
     d.checked();
     assert!(d.has(
-        "This file reads writing, it does not write. Pick the other one. The model in use stays."
+        "recognizer.pth: This file reads writing, it does not write. Pick the other one. The list stays as it is."
     ));
-    assert!(d.has(NO_BUILT_IN));
+    d.click(ADD);
+    let requests = d.picker.requests.lock().unwrap();
+    assert_eq!(requests.last().unwrap().title, "Add handwriting");
+}
+
+/// Nobody asks for a second file then, also when one was picked first.
+#[test]
+fn a_file_of_notedown_needs_no_built_in_model() {
+    for first in [None, Some("writer.pth")] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let mut d = desk_with(Handwriter::none(), dir, s);
+        d.open();
+        if let Some(first) = first {
+            d.pick(first, "first.pth");
+            d.checked();
+        }
+        let file = d.dir.path().join("Sunday.fchw");
+        std::fs::copy(fixture("tiny.fchw"), &file).unwrap();
+        *d.meter.held.lock().unwrap() = true;
+        d.pick_this(&file);
+        d.meter.begun.recv_timeout(WORKER_TIMEOUT).unwrap();
+        d.h.step();
+        assert!(d.has(&checking("Sunday.fchw", 1, 1)));
+        d.meter.go.send(()).unwrap();
+        d.checked();
+        assert!(d.has("Sunday") && !d.has(NO_BUILT_IN));
+        d.click("OK");
+        assert_eq!(d.writes("Sunday"), "tiny");
+    }
 }
 
 #[test]
@@ -560,8 +599,7 @@ fn a_damaged_built_in_model_asks_for_the_second_file() {
     d.open();
     assert!(!d.has(NO_BUILT_IN));
     let writer = d.pick("writer.pth", "mine.pth");
-    d.checked();
-    assert!(d.has(&now_the_reader(&writer)));
+    d.until("the end of the check", |d| d.has(&now_the_reader(&writer)));
     drop(turn);
     d.pick("reader.pth", "recognizer.pth");
     d.checked();
@@ -581,30 +619,34 @@ fn a_lost_own_model_says_so() {
     for name in std::fs::read_dir(dir.path().join("handwriting")).unwrap() {
         std::fs::remove_file(name.unwrap().path()).unwrap();
     }
+    (s.lock().unwrap())
+        .update_prefs(|p| p.handwriting.last = Some(p.handwriting.hands[0].id.clone()))
+        .unwrap();
     // The next start.
     let mut d = desk_with(Handwriter::from_file(fixture("tiny.fchw")), dir, s);
-    // The same preferences and no file: the handwriter was made anew.
     to_layout(&mut d.h);
-    let tool = || "Handwriting";
+    let tool = "Handwriting";
     assert!(
-        d.h.get_by_role_and_label(Role::Button, tool())
+        d.h.get_by_role_and_label(Role::Button, tool)
             .accesskit_node()
             .is_disabled()
     );
-    assert!(d.card_says(tool(), OWN_BROKEN));
+    assert!(d.card_says(tool, OWN_BROKEN));
     let r = d.s.lock().unwrap().execute(
         "object.handwriting",
         json!({ "lines": ["abc"], "at": { "x": 40.0, "y": 60.0 } }),
         Origin::Agent,
     );
     assert!(r.unwrap_err().to_string().contains(OWN_BROKEN));
-    // The page says it too, and Built-in is the way out.
+    // The page says it too, and Remove is a way out.
     d.open();
-    d.sample_done();
-    assert!(d.has(OWN_BROKEN));
-    d.click("Model: Built-in");
+    assert!(d.has(OWN_LOST));
+    d.click("Remove mine");
+    assert!(d.has(REMOVE_LAST));
+    d.click(REMOVE);
     d.click("OK");
-    assert_eq!(d.hand(), "tiny");
+    assert_eq!(d.choice(), HandwritingPrefs::default());
+    assert_eq!(d.writes("Built-in"), "tiny");
 }
 
 // ------------------------------------------------- the sample
@@ -624,7 +666,7 @@ fn pen() -> (Arc<Mutex<Vec<String>>>, LineWriter) {
 }
 
 #[test]
-fn the_sample_shows_the_picked_hand() {
+fn a_sample_is_written_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let (calls, writer) = pen();
@@ -635,41 +677,24 @@ fn the_sample_shows_the_picked_hand() {
     assert!(d.has(SAMPLE_WAITS));
     assert!(calls.lock().unwrap().is_empty());
     drop(turn);
-    d.sample_done();
-    assert!(d.has("Sample: Made by hand, sort of."));
+    d.samples_done();
+    assert!(d.has("Sample: Built-in"));
     assert_eq!(*calls.lock().unwrap(), [SAMPLE_WORDS]);
     assert!(d.s.lock().unwrap().doc().document.objects.is_empty());
-    for _ in 0..5 {
-        d.h.step();
-    }
+    // Also when the window opens again.
+    d.click("Cancel");
+    d.open();
+    assert!(d.has("Sample: Built-in"));
     assert_eq!(calls.lock().unwrap().len(), 1, "once is enough");
 
-    // The own hand: the tiny network knows only a, b and c.
-    let choice = {
-        let pick = own::Pick::Writer(fixture("writer.pth"));
-        let measure = |m, _: &Control| {
-            let readable = Readable {
-                passed: 1,
-                tries: 1,
-            };
-            Ok((m, readable))
-        };
-        let tiny = fixture("tiny.fchw");
-        own::import_measured(d.dir.path(), Some(&tiny), &pick, &Control::new(), &measure).unwrap()
-    };
-    let draft = app_mut(&mut d.h).ui.settings.draft.as_mut().unwrap();
-    draft.handwriting.model = Some(choice.model.clone());
-    d.settle();
-    d.click("Model: My own model");
-    d.sample_done();
+    // The tiny network knows only a, b and c.
+    let file = d.dir.path().join("mine.fchw");
+    std::fs::copy(fixture("tiny.fchw"), &file).unwrap();
+    d.pick_this(&file);
+    d.checked();
+    d.samples_done();
     let unknown = "These characters cannot be written by hand yet:";
     assert!(d.h.query_by_label_contains(unknown).is_some());
-    assert!(app(&d.h).ui.settings.handwriting.sample().is_none());
-    // And back.
-    d.click("Model: Built-in");
-    d.sample_done();
-    assert_eq!(calls.lock().unwrap().len(), 2);
-    assert!(app(&d.h).ui.settings.handwriting.sample().is_some());
 }
 
 /// A pen whose first line waits until it is stopped, and tells when it
@@ -734,10 +759,10 @@ fn a_sample_nobody_sees_stops() {
         // Back on the page it is written again, and stays once it is done.
         app_mut(&mut d.h).ui.settings.search.clear();
         d.tab("Handwriting");
-        d.sample_done();
+        d.samples_done();
         d.tab("General");
         d.settle();
-        assert!(app(&d.h).ui.settings.handwriting.sample().is_some());
+        assert!(app(&d.h).ui.hand_samples.strokes(None).is_some());
     }
 }
 
@@ -750,44 +775,48 @@ fn an_agent_does_not_wait_for_the_sample() {
     stopped.recv_timeout(WORKER_TIMEOUT).unwrap();
     // It comes after that.
     d.until("the sample", |d| {
-        app(&d.h).ui.settings.handwriting.sample().is_some()
+        app(&d.h).ui.hand_samples.strokes(None).is_some()
     });
 }
 
 // ------------------------------------------------- the page
 
 #[test]
-fn restore_page_defaults_keeps_the_picked_model() {
+fn the_list_has_no_defaults_to_restore() {
     let mut d = desk();
     d.open();
-    assert!(!d.on("Restore page defaults"));
     d.pick("writer.pth", "mine.pth");
     d.checked();
-    d.click("Apply");
-    d.click("Restore page defaults");
     assert!(!d.on("Restore page defaults"));
-    d.click("OK");
-    let choice = d.choice();
-    assert!(!choice.own && choice.model.is_some());
-    assert_eq!(d.hand(), "tiny");
+    assert!(d.card_says("Restore page defaults", "has no defaults"));
 }
 
 #[test]
-fn every_row_is_found_by_search() {
+fn search_finds_the_page() {
     let rows: Vec<&str> = ROWS
         .iter()
         .filter(|r| r.page == Page::Handwriting)
         .map(|r| r.id)
         .collect();
-    assert_eq!(rows.len(), 3);
-    for word in ["handwriting", "model", "ductus", "own"] {
+    assert_eq!(rows, ["handwriting", "handwriting_add"]);
+    for word in [
+        "handwriting",
+        "model",
+        "ductus",
+        "notedown",
+        "gargot",
+        "fchw",
+        "rename",
+    ] {
         let hits = settings_window::search(word);
         for id in &rows {
             assert!(hits.iter().any(|h| h.id == *id), "{word}: {id}");
         }
     }
-    assert_eq!(
-        settings_window::search("handwriting")[0].page,
-        Page::Handwriting
-    );
+    let mut d = desk();
+    d.open();
+    app_mut(&mut d.h).ui.settings.search = "notedown".into();
+    d.settle();
+    d.click("Your handwritings (Handwriting)");
+    assert!(d.has(ADD) && d.has(BUILT_IN_LINE));
 }

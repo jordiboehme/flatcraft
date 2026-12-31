@@ -14,8 +14,9 @@
 //! a USB job) has a button for it and stays until it is answered or
 //! closed, at the bottom of the stack, below newer toasts. The thanks
 //! note after a one-tap rating keeps its Change... and fades like a
-//! success toast. The note after the X of a hint keeps its Undo and fades
-//! like a warning. A notice that must not be missed (shape changes a reload
+//! success toast. The note after the X of a hint and that of a design taken
+//! off the cut list keep their Undo and fade like a warning, and so does
+//! the note of a design put on it, with its Open Jobs. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -37,13 +38,13 @@ pub const WARNING_LIFETIME: Duration = Duration::from_secs(8);
 /// Width of a toast card.
 pub const WIDTH: f32 = 340.0;
 /// The hover card of a toast with a file.
-pub const REVEAL_HINT: &str = "Click to show the file in your file manager.";
+pub const REVEAL_HINT: &str = "A click shows the file in your file manager.";
 /// The accessible name of a toast's × button.
 pub const CLOSE_NAME: &str = "Close message";
 /// The button of a toast about a job that waits for a folder.
 pub const PICK_FOLDER: &str = "Pick a folder";
 /// The hover card of [`PICK_FOLDER`].
-pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its file into the folder you pick and goes on. A machine that remembers its folder keeps this one for next time. Cancel in the picker cancels the job.";
+pub const PICK_FOLDER_CARD: &str = "Opens the folder picker and saves the job's file where you say. Cancel in the picker cancels the job.\nThe job goes on after that. A machine that remembers its folder keeps this one for next time.";
 
 /// The button of a notice whose step can be taken back.
 pub const UNDO: &str = "Undo";
@@ -94,8 +95,20 @@ pub const OWN_PLACES_ASK: &str = "Do they belong on top of each other, like one 
 /// The button of that notice.
 pub const OWN_PLACES: &str = "Use their own places";
 
+/// [`OWN_PLACES_ASK`] when pages of a file came in.
+pub const PAGE_PLACES_ASK: &str = "Do they belong on top of each other, like one page per colour? Put them back where the file has them.";
+
+/// The hover card of [`OWN_PLACES`] when pages of a file came in.
+pub const PAGE_PLACES_CARD: &str = "Takes back the arranging only, the pages stay imported.\nEach goes where its own page puts it, so layers of one design lie on each other again.";
+
+/// [`OWN_PLACES_ASK`] when pages and whole files came in.
+pub const MIXED_PLACES_ASK: &str = "Do they belong on top of each other, like one page or file per colour? Put them back where their files have them.";
+
+/// The hover card of [`OWN_PLACES`] when pages and whole files came in.
+pub const MIXED_PLACES_CARD: &str = "Takes back the arranging only, everything stays imported. Pictures have no place of their own and may pile up.\nEach goes where its own page or file puts it, so layers of one design lie on each other again.";
+
 /// The hover card of [`OWN_PLACES`].
-pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Each goes where its own file puts it, so layers of one design lie on each other again. Pictures have no place of their own and may pile up.";
+pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Pictures have no place of their own and may pile up.\nEach goes where its own file puts it, so layers of one design lie on each other again.";
 
 /// The button of a notice about a job: it shows the job in Jobs.
 pub const SHOW_JOB: &str = "Show in Jobs";
@@ -121,6 +134,36 @@ pub fn failed_notice(job: &str, machine: &str, why: &str) -> String {
 /// behind another job of its machine. Its button is [`SHOW_JOB`].
 pub fn up_next_notice(machine: &str) -> String {
     format!("Up next on {machine}.")
+}
+
+/// What an import of several brought in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Came {
+    Files,
+    /// Pages of files only.
+    Pages,
+    /// Pages and whole files.
+    Both,
+}
+
+impl Came {
+    /// The question above [`OWN_PLACES`].
+    pub fn ask(self) -> &'static str {
+        match self {
+            Self::Files => OWN_PLACES_ASK,
+            Self::Pages => PAGE_PLACES_ASK,
+            Self::Both => MIXED_PLACES_ASK,
+        }
+    }
+
+    /// The hover card of [`OWN_PLACES`].
+    pub fn card(self) -> &'static str {
+        match self {
+            Self::Files => OWN_PLACES_CARD,
+            Self::Pages => PAGE_PLACES_CARD,
+            Self::Both => MIXED_PLACES_CARD,
+        }
+    }
 }
 
 /// What the button of a toast does.
@@ -153,6 +196,12 @@ pub enum ToastAction {
         /// Those of the one colour split that landed since. The button
         /// takes it back with the arranging and runs it again.
         split: Option<serde_json::Value>,
+        /// What moves each object back, when the arranging is one undo step
+        /// with the import (a window asked first): `(id, dx, dy)` in mm. Else
+        /// it is a step of its own and this is empty.
+        back: Vec<(u64, f64, f64)>,
+        /// What came in.
+        came: Came,
     },
     /// Gives machine `machine` its preset `preset` back
     /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
@@ -176,6 +225,30 @@ pub enum ToastAction {
         machine: flatcraft_engine::machines::MachineId,
         was: Box<flatcraft_engine::machine_tools::RemovedTool>,
         card: String,
+    },
+    /// Undoes an answer to "Which blade is in your ...?"
+    /// ([`super::FlatCraftApp::take_blade_back`]). [`Self::ChangeBlade`] stands
+    /// beside it.
+    BladeBack {
+        machine: flatcraft_engine::machines::MachineId,
+        set: Box<flatcraft_engine::machine_tools::BladeSet>,
+    },
+    /// Opens the blade `tool` of `machine` to type another offset. Never the
+    /// action of a toast itself, only the second button ([`Self::beside`]).
+    ChangeBlade {
+        machine: flatcraft_engine::machines::MachineId,
+        tool: String,
+    },
+    /// Opens the blade that is in `machine` in Machines, from the notice of
+    /// the file that closed that question
+    /// ([`super::FlatCraftApp::pick_blade_of`]).
+    PickBlade {
+        machine: flatcraft_engine::machines::MachineId,
+    },
+    /// The Undo of the note after that question was put away: asks about
+    /// `machine` again. Keeps a lifetime.
+    AskBlade {
+        machine: flatcraft_engine::machines::MachineId,
     },
     /// Puts the values `before` of an own preset back while it is still
     /// `after` ([`super::FlatCraftApp::change_preset_of`]).
@@ -202,6 +275,15 @@ pub enum ToastAction {
         doc_id: u64,
         hint: super::inspector::hide::HintRef,
     },
+    /// Puts the design `id` back on the cut list
+    /// ([`super::FlatCraftApp::undo_remove`]). Keeps a lifetime too, unless
+    /// the toast says that an earlier Undo failed.
+    UndoRemove {
+        id: flatcraft_engine::cut_list::EntryId,
+    },
+    /// Goes to Jobs and shows the cut list, from the note about a design
+    /// that was put on it. Keeps a lifetime too.
+    OpenJobs,
     /// Shows `file` in the file manager; the toast stays. `card` is the
     /// button's hover card.
     ShowFile { file: PathBuf, card: String },
@@ -241,11 +323,28 @@ impl ToastAction {
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
             | Self::ToolBack { .. }
+            | Self::BladeBack { .. }
+            | Self::AskBlade { .. }
             | Self::RestoreEntries { .. }
             | Self::ShowTip { .. }
-            | Self::ShowHint { .. } => UNDO,
+            | Self::ShowHint { .. }
+            | Self::UndoRemove { .. } => UNDO,
+            Self::ChangeBlade { .. } => super::blade_question::CHANGE,
+            Self::PickBlade { .. } => super::blade_question::SET_BLADE,
+            Self::OpenJobs => super::put_on_list::OPEN_JOBS,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
+        }
+    }
+
+    /// What a second button beside this one does, if there is one.
+    pub fn beside(&self) -> Option<Self> {
+        match self {
+            Self::BladeBack { machine, set } => Some(Self::ChangeBlade {
+                machine: machine.clone(),
+                tool: set.blade_id().to_string(),
+            }),
+            _ => None,
         }
     }
 
@@ -255,13 +354,19 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
-            Self::OwnPlaces { .. } => OWN_PLACES_CARD,
+            Self::OwnPlaces { came, .. } => came.card(),
             Self::ShowFile { card, .. } => card,
             Self::PresetBack { card, .. }
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,
+            Self::BladeBack { .. } => super::blade_question::BACK_CARD,
+            Self::ChangeBlade { .. } => super::blade_question::CHANGE_CARD,
+            Self::PickBlade { .. } => super::blade_question::SET_BLADE_CARD,
+            Self::AskBlade { .. } => super::blade_question::ASK_AGAIN_CARD,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
+            Self::UndoRemove { .. } => super::jobs::cut_list::UNDO_CARD,
+            Self::OpenJobs => super::put_on_list::OPEN_JOBS_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
@@ -380,10 +485,18 @@ impl Toast {
     pub fn lifetime(&self) -> Option<Duration> {
         // The note after an X asks nothing; it stays as long as a warning,
         // to leave time for its Undo.
+        // So do the notes of a design put on the cut list or taken off.
         if matches!(
             self.action,
-            Some(ToastAction::ShowTip { .. } | ToastAction::ShowHint { .. })
-        ) {
+            Some(
+                ToastAction::ShowTip { .. }
+                    | ToastAction::AskBlade { .. }
+                    | ToastAction::ShowHint { .. }
+                    | ToastAction::UndoRemove { .. }
+                    | ToastAction::OpenJobs
+            )
+        ) && self.kind != ToastKind::Error
+        {
             return Some(WARNING_LIFETIME);
         }
         let asks = self
@@ -543,7 +656,7 @@ pub fn folded_label(n: usize) -> String {
 }
 
 /// The card of the folded line.
-pub const FOLDED_HINT: &str = "The canvas is too short to show the notices here. Click to open them over the canvas; click Hide to fold them again.";
+pub const FOLDED_HINT: &str = "The canvas is too short to show the notices here. A click opens them over the canvas, Hide folds them again.";
 /// The button that folds opened notices again.
 pub const FOLD_LABEL: &str = "Hide notices";
 /// The card of [`FOLD_LABEL`].
@@ -791,6 +904,8 @@ fn card(
     // laid out first, so the × on top of it wins its own clicks.
     let bg = ui.painter().add(egui::Shape::Noop);
     let mut clicked = None;
+    // Where its button starts.
+    let mut below = f32::INFINITY;
     let inner = frame.show(ui, |ui| {
         ui.set_width(width - 2.0 * pad);
         ui.horizontal_top(|ui| {
@@ -842,10 +957,22 @@ fn card(
                         }
                     }
                     Some(action) => {
-                        let b = ui.button(action.label());
-                        super::groups::card(&b, action.label(), action.card(), None, false);
-                        if b.clicked() {
-                            clicked = Some(Event::Action(toast.id, action.clone()));
+                        let mut button = |ui: &mut egui::Ui, action: &ToastAction| {
+                            let b = ui.button(action.label());
+                            super::groups::card(&b, action.label(), action.card(), None, false);
+                            below = below.min(b.rect.top() - metrics::SPACE_4);
+                            if b.clicked() {
+                                clicked = Some(Event::Action(toast.id, action.clone()));
+                            }
+                        };
+                        match action.beside() {
+                            Some(second) => {
+                                ui.horizontal(|ui| {
+                                    button(ui, action);
+                                    button(ui, &second);
+                                });
+                            }
+                            None => button(ui, action),
                         }
                     }
                     None => {}
@@ -868,14 +995,14 @@ fn card(
     });
     let rect = inner.response.rect;
     let id = egui::Id::unique(("flatcraft-toast", toast.id));
-    // Only a toast with a file is clicked as a whole; any other body
-    // leaves the clicks to its button.
+    // Only a toast with a file is clicked as a whole, down to its button;
+    // any other body leaves the clicks to its button.
     let sense = if toast.reveal.is_some() {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let body = ui.interact(rect, id, sense);
+    let body = ui.interact(rect.with_max_y(rect.bottom().min(below)), id, sense);
     let mut event = clicked;
     if let Some(file) = &toast.reveal {
         let label = super::files::reveal_label();

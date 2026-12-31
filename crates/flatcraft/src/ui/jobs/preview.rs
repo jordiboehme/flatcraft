@@ -1,5 +1,7 @@
 //! The main view of Jobs: the picked job or step, drawn from what the
-//! job froze when it was sent (D18). Without jobs it is empty. Jobs has no document, so this never reads a snapshot.
+//! job froze when it was sent (D18), or the packed sheet of the ticked
+//! designs ([`super::together`]), drawn the same way, and until its cut is
+//! planned with its pieces alone ([`draft_view`]). Without jobs it is empty. Jobs has no document, so this never reads a snapshot.
 //!
 //! A job the runner still holds is drawn like the Prepare canvas: its mat
 //! or roll, the toolpaths of the picked step (or of every step) in their
@@ -23,19 +25,24 @@ use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use flatcraft_core::geometry::{CutPath, FillRule};
+use flatcraft_device::PlotterProfile;
+use flatcraft_engine::jobs::draft::Draft;
+use flatcraft_engine::jobs::state::StepShape;
 use flatcraft_engine::jobs::stored::Unusable;
 use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
 use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
 use flatcraft_engine::roll::{self, RollExtent};
-use flatcraft_engine::start::Edge;
+use flatcraft_engine::start::{Edge, Start};
 use flatcraft_path::ToolpathKind;
 use kurbo::PathEl;
 
 use super::Pick;
 use super::kept::Picked;
+use super::together::SheetView;
 use super::tree::{JobRow, LOOKING, RowKey, Source, Thumb};
 use crate::ui::canvas::{self, CanvasView, FillBudget, MaterialFill, MediaDraw};
 use crate::ui::cut::{self, CutShow, LabelCache};
+use crate::ui::earlier::Drawn;
 use crate::ui::frame::FrameCx;
 use crate::ui::icons::Icon;
 use crate::ui::job_picture::{OnePicture, Shows, Source as PictureSource};
@@ -68,7 +75,7 @@ pub const ZOOM_TO_FIT_CARD: &str = "Shows the whole mat again. A double-click on
 pub const ZOOM_TO_FIT_PICTURE_CARD: &str = "Shows the whole picture again. A double-click on the picture goes back and forth between the job and the whole picture.";
 /// Fits what the picked job or step cuts into the view.
 pub const ZOOM_TO_JOB: &str = "Zoom to the job";
-pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details. A double-click on the preview does the same, and one more goes back.";
+pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details.\nA double-click on the preview does the same, and one more goes back.";
 /// Why Zoom to the job is dimmed.
 pub const NO_PART: &str = "FlatCraft finds no smaller part of this picture with the job on it. Scroll with the mouse wheel to zoom in.";
 pub const CUTS_NOTHING: &str = "What you picked cuts nothing, so there is nothing to zoom to.";
@@ -113,14 +120,24 @@ pub struct PreviewState {
     fills: Option<(Arc<FrozenJob>, Option<usize>, Vec<MaterialFill>)>,
     /// Those fills as they were painted last.
     painted: canvas::PaintedFills,
+    /// The earlier cuts of the packed sheet as they were painted last.
+    painted_earlier: canvas::PaintedFills,
     /// The picture of the row drawn last.
     picture: OnePicture,
+}
+
+/// What the preview is about.
+#[derive(Debug, Clone, PartialEq)]
+enum Viewed {
+    Pick(Pick),
+    /// The packed sheet of the ticked designs ([`super::together`]).
+    Sheet,
 }
 
 /// What the view was fitted to.
 #[derive(Debug, Clone, PartialEq)]
 struct Fit {
-    pick: Option<Pick>,
+    pick: Option<Viewed>,
     to: FitTo,
     /// The box shown, in the mm of the view.
     what: kurbo::Rect,
@@ -151,6 +168,7 @@ impl Default for PreviewState {
             rect: None,
             fills: None,
             painted: canvas::PaintedFills::default(),
+            painted_earlier: canvas::PaintedFills::default(),
             picture: OnePicture::new(Shows::WholeAndDesign, PICTURE_PX),
         }
     }
@@ -168,7 +186,7 @@ impl PreviewState {
     }
 
     /// Fits the view to `what` in `room`.
-    fn fit_to(&mut self, pick: Option<&Pick>, to: FitTo, what: kurbo::Rect, room: Rect) {
+    fn fit_to(&mut self, pick: Option<&Viewed>, to: FitTo, what: kurbo::Rect, room: Rect) {
         self.view = CanvasView::fit(what, room);
         self.fit = Some(Fit {
             pick: pick.cloned(),
@@ -181,7 +199,7 @@ impl PreviewState {
 
     /// What the view was fitted to for `pick`, and whether the person has
     /// moved it since.
-    fn fitted_to(&self, pick: Option<&Pick>) -> Option<(FitTo, bool)> {
+    fn fitted_to(&self, pick: Option<&Viewed>) -> Option<(FitTo, bool)> {
         let fit = self.fit.as_ref().filter(|f| f.pick.as_ref() == pick)?;
         Some((fit.to, fit.view != self.view))
     }
@@ -205,15 +223,72 @@ fn from_file(frozen: &FrozenJob) -> bool {
     frozen.again.is_some() || frozen.steps.iter().any(|s| s.stored.is_some())
 }
 
-/// The media of `frozen` as the preview draws it, without its colour, and
+/// Where a job lies: what says which part of which medium it uses.
+struct Lying<'a> {
+    profile: &'a PlotterProfile,
+    mat_id: &'a str,
+    roll_width_mm: Option<f64>,
+    /// The box of what it cuts, and on a roll how far down it uses it.
+    bounds: Option<kurbo::Rect>,
+    down_to: Option<f64>,
+    start: Option<Start>,
+    /// The medium its steps are cut on.
+    medium: Option<&'a flatcraft_device::Media>,
+    /// It is known whether it starts at the origin.
+    knows_start: bool,
+}
+
+impl<'a> Lying<'a> {
+    fn of(frozen: &'a FrozenJob) -> Self {
+        let steps = &frozen.steps;
+        let bounds = picked_bounds(frozen, None);
+        Self {
+            profile: frozen.made_for(),
+            mat_id: &frozen.mat_id,
+            roll_width_mm: frozen.roll_width_mm,
+            bounds,
+            down_to: bounds.map(|b| b.y1),
+            start: steps.iter().find_map(|s| s.result.as_ref()?.start),
+            medium: steps.iter().find_map(FrozenStep::media),
+            // The data on disk does not say it.
+            knows_start: steps.iter().any(|s| s.result.is_some()),
+        }
+    }
+
+    fn of_draft(draft: &'a Draft) -> Self {
+        let bounds = draft_bounds(draft);
+        Self {
+            profile: &draft.profile,
+            mat_id: &draft.mat_id,
+            roll_width_mm: draft.roll_width_mm,
+            bounds,
+            down_to: bounds.map(|b| b.y1 + draft.reach_mm),
+            start: draft.start,
+            medium: draft.media.as_ref(),
+            knows_start: true,
+        }
+    }
+
+    /// The medium in the profile; `None` when it no longer knows it.
+    fn mat(&self) -> Option<&'a flatcraft_device::Media> {
+        self.profile.media.iter().find(|m| m.id == self.mat_id)
+    }
+
+    /// The roll; `None` on a mat.
+    fn roll(&self) -> Option<RollExtent> {
+        let m = self.mat().filter(|m| m.is_roll())?;
+        roll_extent(self, m)
+    }
+}
+
+/// The media of a job as the preview draws it, without its colour, and
 /// the rect a fit shows: the mat, or the part of the roll the job uses
 /// with the roll's band around it. `None` when the profile no longer
 /// knows the mat.
-fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
-    let p = frozen.made_for();
-    let m = p.media.iter().find(|m| m.id == frozen.mat_id)?;
+fn media(lying: &Lying<'_>) -> Option<(MediaDraw, kurbo::Rect)> {
+    let m = lying.mat()?;
     if m.is_roll() {
-        let r = roll_extent(frozen, m)?;
+        let r = roll_extent(lying, m)?;
         let fit = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
         let draw = MediaDraw {
             mat_rect: fit,
@@ -225,23 +300,29 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
         };
         return Some((draw, fit));
     }
+    let draw = mat_media(lying.profile, m);
+    Some((draw, draw.mat_rect))
+}
+
+/// The mat `m` of `profile` as the preview draws it, without its colour.
+pub(super) fn mat_media(profile: &PlotterProfile, m: &flatcraft_device::Media) -> MediaDraw {
     let mat_rect = crate::ui::prepare::media_rect(m);
-    let draw = MediaDraw {
+    let area = profile.cutting_area(&m.id);
+    MediaDraw {
         mat_rect,
-        area: Some(p.cutting_area(&m.id).unwrap_or(mat_rect)),
+        area: Some(area.unwrap_or(mat_rect)),
         grid: Some((m.grid.width_mm, m.grid.height_mm)),
         roll: None,
         guide: false,
         mat_rgb: [0; 3],
-    };
-    Some((draw, mat_rect))
+    }
 }
 
 /// The media the preview draws for `frozen`, in mat mm: the mat, or the
 /// part of the roll the job uses with the roll's band around it. `None`
 /// when the profile no longer knows the mat.
 pub fn media_rect(frozen: &FrozenJob) -> Option<kurbo::Rect> {
-    media(frozen).map(|(_, r)| r)
+    media(&Lying::of(frozen)).map(|(_, r)| r)
 }
 
 /// Why the preview shows the picture of `frozen` (step `only`, or the
@@ -274,7 +355,7 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
         .any(|s| matches!(s.payload, flatcraft_engine::jobs::Payload::Export(_)));
     if export {
         Some(NO_PLAN_EXPORT)
-    } else if !has_plan || media(frozen).is_none() {
+    } else if !has_plan || media(&Lying::of(frozen)).is_none() {
         Some(NO_PLAN_MAT)
     } else if from_file(frozen) && too_big() {
         Some(NO_PLAN_BIG)
@@ -283,40 +364,37 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
     }
 }
 
-/// The roll the job `frozen` cuts: as wide as the job's roll and as long as
+/// The roll a job cuts: as wide as the job's roll and as long as
 /// it was planned. Where the feed is mirrored that is the medium of its
 /// steps, else all its steps plus the feed out.
-fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
-    let width = frozen.roll_width_mm;
-    let limit = frozen.made_for().cutting_area_for(&m.id, width)?;
-    let bounds = picked_bounds(frozen, None);
+fn roll_extent(lying: &Lying<'_>, m: &flatcraft_device::Media) -> Option<RollExtent> {
+    let profile = lying.profile;
+    let limit = profile.cutting_area_for(&m.id, lying.roll_width_mm)?;
     let width_mm = limit.x1 + limit.x0;
-    let start = frozen.steps.iter().find_map(|s| s.result.as_ref()?.start);
-    let (used, length_mm) = if let Some(start) = start {
+    let (used, length_mm) = if let Some(start) = lying.start {
         (start.area, start.length_mm)
     } else {
-        let mut used = roll::used_area(limit, bounds.map(|b| b.y1));
-        if roll::mirrors_on_roll(frozen.made_for(), m)
-            && let Some(medium) = frozen.steps.iter().find_map(FrozenStep::media)
+        let mut used = roll::used_area(limit, lying.down_to);
+        if roll::mirrors_on_roll(profile, m)
+            && let Some(medium) = lying.medium
         {
             used.y1 = medium.grid.height_mm - limit.y0;
         }
         let length_mm = used.y1 + limit.y0;
-        // The data on disk does not say whether a job started at the origin,
-        // so no band shows at the edges the roll starts at.
-        if frozen.steps.iter().all(|s| s.result.is_none()) {
-            if frozen.made_for().axis.mirror_x {
+        // Without knowing it no band shows at the edges the roll starts at.
+        if !lying.knows_start {
+            if profile.axis.mirror_x {
                 used.x1 = width_mm;
             } else {
                 used.x0 = 0.0;
             }
-            match flatcraft_engine::start::edge(frozen.made_for()) {
+            match flatcraft_engine::start::edge(profile) {
                 Edge::Top => used.y0 = 0.0,
                 Edge::Bottom => used.y1 = length_mm,
             }
         }
         // Where it cuts in the band there was none.
-        if let Some(b) = bounds {
+        if let Some(b) = lying.bounds {
             let to_edge = |out: bool, edge: f64, at: f64| if out { edge } else { at };
             used = kurbo::Rect::new(
                 to_edge(b.x0 < used.x0, 0.0, used.x0),
@@ -333,30 +411,38 @@ fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollEx
         used,
         limit,
         length_mm,
-        edge: flatcraft_engine::start::edge(frozen.made_for()),
+        edge: flatcraft_engine::start::edge(profile),
     })
 }
 
 /// The roll the preview draws for `frozen`; `None` on a mat, or when the
 /// profile no longer knows it.
 pub fn roll_of(frozen: &FrozenJob) -> Option<RollExtent> {
-    let media = &frozen.made_for().media;
-    let m = media.iter().find(|m| m.id == frozen.mat_id)?;
-    m.is_roll().then(|| roll_extent(frozen, m))?
+    Lying::of(frozen).roll()
 }
 
 /// "<machine> · <mat name>", or on a roll "<machine> · Roll <w> mm wide":
 /// what stands above the media. `machine` is the machine's name as the
 /// person sees it (the row's).
 pub fn label(frozen: &FrozenJob, machine: &str) -> String {
-    match roll_of(frozen) {
+    label_of(&Lying::of(frozen), &frozen.mat, machine)
+}
+
+fn label_of(lying: &Lying<'_>, mat: &str, machine: &str) -> String {
+    match lying.roll() {
         Some(r) => format!("{machine} · Roll {} mm wide", r.width_mm.round() as i64),
         // A file can hold any name.
-        None => match frozen.mat.char_indices().nth(MAX_MAT_NAME) {
-            Some((end, _)) => format!("{machine} · {}...", &frozen.mat[..end]),
-            None => format!("{machine} · {}", frozen.mat),
+        None => match mat.char_indices().nth(MAX_MAT_NAME) {
+            Some((end, _)) => format!("{machine} · {}...", &mat[..end]),
+            None => format!("{machine} · {mat}"),
         },
     }
+}
+
+/// The box of what `draft` cuts, in mat mm; `None` when it cuts nothing.
+fn draft_bounds(draft: &Draft) -> Option<kurbo::Rect> {
+    let b = draft.bounds()?;
+    Some(kurbo::Rect::new(b.x0, b.y0, b.x1, b.y1))
 }
 
 /// The box of what the picked step cuts, or with `only` `None` of what
@@ -402,6 +488,32 @@ pub(super) fn fills_by_step(frozen: &FrozenJob) -> Vec<Vec<MaterialFill>> {
         .collect()
 }
 
+/// [`material_fills`] of a draft: those of its job, as far as they are known.
+pub(super) fn draft_fills(draft: &Draft) -> Vec<MaterialFill> {
+    let mut budget = FillBudget::unlimited();
+    let mut fills = Vec::new();
+    for step in &draft.steps {
+        if let Some(rgb) = step.step.material_colour {
+            fills.extend(shape_fills(rgb, &step.shapes, &mut budget));
+        }
+    }
+    fills
+}
+
+/// The fills of `shapes` in the colour `rgb` within `budget`; without the ones
+/// after it is used up.
+fn shape_fills(rgb: [u8; 3], shapes: &[StepShape], budget: &mut FillBudget) -> Vec<MaterialFill> {
+    let fill = |sh: &StepShape| {
+        FillBudget::take(&mut budget.points, points_at_most(&sh.paths, sh.place))?;
+        let lines = crate::ui::prepare::placed_lines(&sh.paths, sh.place);
+        colour(rgb, canvas::colour_mesh(&lines, &sh.cut, budget))
+    };
+    let mut fills: Vec<_> = shapes.iter().map_while(fill).collect();
+    // An object of open lines only has nothing to fill.
+    fills.retain(|f| !f.mesh.vertices.is_empty());
+    fills
+}
+
 fn fill_budget(frozen: &FrozenJob) -> FillBudget {
     if from_file(frozen) {
         FILLS
@@ -441,11 +553,7 @@ fn step_fills(fs: &FrozenStep, budget: &mut FillBudget) -> Vec<MaterialFill> {
         return out;
     };
     if fs.calibration().is_none() {
-        out.extend(fs.shapes.iter().map_while(|sh| {
-            FillBudget::take(&mut budget.points, points_at_most(&sh.paths, sh.place))?;
-            let lines = crate::ui::prepare::placed_lines(&sh.paths, sh.place);
-            colour(rgb, canvas::colour_mesh(&lines, &sh.cut, budget))
-        }));
+        out = shape_fills(rgb, &fs.shapes, budget);
     } else {
         let mut by_object: BTreeMap<u64, Vec<Vec<kurbo::Point>>> = BTreeMap::new();
         for tp in toolpaths {
@@ -467,7 +575,6 @@ fn step_fills(fs: &FrozenStep, budget: &mut FillBudget) -> Vec<MaterialFill> {
             colour(rgb, mesh)
         }));
     }
-    // An object of open lines only has nothing to fill.
     out.retain(|f| !f.mesh.vertices.is_empty());
     out
 }
@@ -593,7 +700,7 @@ pub fn dimension_arrows(
 }
 
 /// What the picked row gives the view.
-enum Shown {
+enum Shown<'a> {
     /// Nothing is picked.
     Nothing,
     /// A frozen job with a plan for what is picked.
@@ -609,6 +716,21 @@ enum Shown {
         why: &'static str,
         label: Option<String>,
     },
+    /// The packed sheet whose cut is not planned, or is written by another
+    /// app.
+    Draft {
+        draft: &'a Draft,
+        fills: &'a [MaterialFill],
+        label: String,
+    },
+    /// The mat with the earlier cuts that leave no room.
+    Taken {
+        media: MediaDraw,
+        mat: &'a flatcraft_device::Media,
+        label: String,
+    },
+    /// The packed sheet cannot be drawn, and why.
+    Note(String),
 }
 
 /// The picture of a job without a plan, when there is one.
@@ -622,7 +744,7 @@ fn shown_of(
     only: Option<usize>,
     mat: Option<String>,
     read: Option<&Picked>,
-) -> Shown {
+) -> Shown<'static> {
     let read_picture = || {
         let picture = read.and_then(|r| r.picture.as_ref())?;
         Some(PictureSource::Decoded(Arc::clone(picture)))
@@ -671,6 +793,39 @@ fn shown_of(
     }
 }
 
+/// What the packed sheet `v` shows: its planned cut, else its pieces where
+/// that cut will have them.
+fn shown_of_sheet<'a>(v: &SheetView<'a>) -> Shown<'a> {
+    let made = match v.shown {
+        Ok(made) => made,
+        Err(why) => return Shown::Note(why.to_string()),
+    };
+    if let Some((place, mat)) = v.mat {
+        return Shown::Taken {
+            media: place.media,
+            mat,
+            label: format!("{} · {}", place.machine, place.mat),
+        };
+    }
+    let draft = match &made.draft {
+        Ok(draft) => draft,
+        Err(why) => return Shown::Note(why.clone()),
+    };
+    let planned = v.look.and_then(|look| look.job.as_ref().ok());
+    if let Some(frozen) = planned.filter(|job| no_plan_reason(job, None).is_none()) {
+        return Shown::Plan {
+            frozen: Arc::clone(frozen),
+            only: None,
+            label: label(frozen, &made.machine_name),
+        };
+    }
+    Shown::Draft {
+        draft,
+        fills: &made.fills,
+        label: label_of(&Lying::of_draft(draft), &draft.mat, &made.machine_name),
+    }
+}
+
 /// Draws the view in the central panel and keeps its rect
 /// (`PreviewState::rect`), where the notices stand.
 pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
@@ -688,28 +843,33 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let mat = app.ui.jobs.built.as_ref().zip(entry);
     let mat = mat.and_then(|(b, e)| Some(b.log.get(e)?.mat.clone()));
     let read = entry.and_then(|e| app.ui.jobs.kept.read_of(e));
-    let shown = match (row, &picked) {
-        (Some(row), Some(p)) => shown_of(row, p.step, mat, read),
+    let sheet = app.ui.jobs.together.preview();
+    let shown = match (&sheet, row, &picked) {
+        (Some(v), ..) => shown_of_sheet(v),
+        (None, Some(row), Some(p)) => shown_of(row, p.step, mat, read),
         _ => Shown::Nothing,
     };
+    let viewed = match &sheet {
+        Some(_) => Some(Viewed::Sheet),
+        None => picked.clone().map(Viewed::Pick),
+    };
+    let old = sheet.as_ref().is_some_and(|v| v.old);
     let dark = ui.visuals().dark_mode;
-    let mat_rgb = match &shown {
-        Shown::Plan { frozen, .. } => frozen
-            .made_for()
-            .media
-            .iter()
-            .find(|m| m.id == frozen.mat_id)
-            .map(|m| {
-                let s = lock(&app.session);
-                flatcraft_engine::prefs::resolved_mat_colour(m, &s.prefs, dark)
-            }),
+    let mat = match &shown {
+        Shown::Plan { frozen, .. } => Lying::of(frozen).mat(),
+        Shown::Draft { draft, .. } => Lying::of_draft(draft).mat(),
+        Shown::Taken { mat, .. } => Some(*mat),
         _ => None,
     };
+    let mat_rgb = mat.map(|m| {
+        let s = lock(&app.session);
+        flatcraft_engine::prefs::resolved_mat_colour(m, &s.prefs, dark)
+    });
     // The run of a Simulator job's step, when it is the pick's (the pick
     // may have changed in this frame's panel: then it shows next frame).
     let run = match (&shown, &picked, app.ui.jobs.sim.job_step()) {
         (Shown::Plan { .. }, Some(p), Some((id, i)))
-            if p.key == RowKey::Job(id) && p.step.is_none_or(|s| s == i) =>
+            if sheet.is_none() && p.key == RowKey::Job(id) && p.step.is_none_or(|s| s == i) =>
         {
             match app.ui.jobs.sim.job_current() {
                 Some(Ok(c)) => Some(Arc::clone(&c.run)),
@@ -733,14 +893,20 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             });
     }
     let t_mm = app.ui.jobs.sim.clock.t_mm;
-    let made = match &shown {
-        Shown::Plan { frozen, .. } => app.ui.jobs.kept.fills_of(frozen),
+    let earlier = sheet.as_ref().and_then(|v| v.earlier);
+    let made = match (&sheet, &shown) {
+        (Some(v), _) => v.look.map(|look| &look.fills[..]),
+        (None, Shown::Plan { frozen, .. }) => app.ui.jobs.kept.fills_of(frozen),
         _ => None,
     };
     let st = &mut app.ui.jobs.preview;
     let out = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| match shown {
+            Shown::Note(why) => {
+                st.fit = None;
+                note_view(ui, &why, &t);
+            }
             // Only without jobs: the panel says how to get one.
             Shown::Nothing => st.fit = None,
             Shown::Plan {
@@ -748,13 +914,17 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                 only,
                 label,
             } => {
+                if old {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                }
                 let rect = ui.max_rect();
                 plan_view(
                     ui,
                     st,
-                    picked.as_ref(),
+                    viewed.as_ref(),
                     rect,
                     (&frozen, made),
+                    earlier,
                     only,
                     &label,
                     mat_rgb.unwrap_or([0xFF; 3]),
@@ -762,13 +932,35 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     &t,
                 );
             }
+            Shown::Draft {
+                draft,
+                fills,
+                label,
+            } => {
+                if old {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                }
+                let mat_rgb = mat_rgb.unwrap_or([0xFF; 3]);
+                let drawn = (draft, fills, earlier);
+                draft_view(ui, st, viewed.as_ref(), drawn, &label, mat_rgb, &t);
+            }
+            Shown::Taken { media, label, .. } => {
+                if old {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                }
+                let mat_rgb = mat_rgb.unwrap_or([0xFF; 3]);
+                let place = (ui.max_rect(), (media, media.mat_rect), None);
+                let stage = Stage::set(ui, st, viewed.as_ref(), place, mat_rgb, &t);
+                stage.earlier(st, earlier);
+                stage.finish(ui, st, viewed.as_ref(), &label, &t);
+            }
             Shown::Picture {
                 key,
                 picture,
                 why,
                 label,
             } => {
-                picture_view(ui, st, picked.as_ref(), &key, picture, why, label, &t);
+                picture_view(ui, st, viewed.as_ref(), &key, picture, why, label, &t);
             }
         });
     app.ui.jobs.preview.rect = Some(out.response.rect);
@@ -787,28 +979,29 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 fn plan_view(
     ui: &mut Ui,
     st: &mut PreviewState,
-    picked: Option<&Pick>,
+    picked: Option<&Viewed>,
     rect: Rect,
     (frozen, made): (&Arc<FrozenJob>, Option<&[Vec<MaterialFill>]>),
+    earlier: Option<&Drawn>,
     only: Option<usize>,
     label: &str,
     mat_rgb: [u8; 3],
     sim: Option<(&Arc<flatcraft_engine::simulate::SimRun>, f64)>,
     t: &Tokens,
 ) {
-    let Some((mut m, fit)) = media(frozen) else {
+    let Some(media) = media(&Lying::of(frozen)) else {
         return;
     };
-    m.mat_rgb = mat_rgb;
     let bounds = picked_bounds(frozen, only);
-    let fits = [
-        Some((FitTo::Mat, fit, canvas::fit_rect(rect))),
-        bounds.map(|b| (FitTo::Job, b, job_room(rect))),
-    ];
-    navigate(ui, st, picked, rect, fits);
-    let view = st.view;
-    let painter = ui.painter_at(rect);
-    let (mat_rgb, contrast) = canvas::draw_media(&painter, rect, &view, m, true, t);
+    let stage = Stage::set(ui, st, picked, (rect, media, bounds), mat_rgb, t);
+    stage.earlier(st, earlier);
+    let Stage {
+        view,
+        mat_rgb,
+        contrast,
+        ..
+    } = stage;
+    let painter = stage.painter.clone();
     // The fills, kept while the same job and step show.
     let fresh = !st
         .fills
@@ -832,12 +1025,6 @@ fn plan_view(
         canvas::draw_material_fills(&painter, &view, fills, &mut st.painted);
     }
     let weed = canvas::weed_rgb(mat_rgb, t);
-    let show = CutShow {
-        order: false,
-        travel: false,
-        weed: true,
-        kept: false,
-    };
     let mut labels = LabelCache::default();
     let none = std::collections::HashMap::new();
     if let Some((run, t_mm)) = sim {
@@ -889,41 +1076,171 @@ fn plan_view(
             (contrast, ink, weed),
             &none,
             &mut labels,
-            show,
+            LINES,
             None,
         );
     }
-    // The machine and mat above the media, inside the canvas.
-    let top = view.rect_to_screen(fit);
-    let galley = painter.layout_no_wrap(
-        label.to_string(),
-        fonts::medium(metrics::TEXT_SECONDARY),
-        t.text_dim,
+    stage.finish(ui, st, picked, label, t);
+}
+
+/// The lines of a job as the preview draws them.
+const LINES: CutShow = CutShow {
+    order: false,
+    travel: false,
+    weed: true,
+    kept: false,
+};
+
+/// The packed sheet before its cut is planned: like [`plan_view`], with the
+/// lines of its pieces for the toolpaths. They lie where the job will cut
+/// them, so nothing moves when its plan is there.
+fn draft_view(
+    ui: &mut Ui,
+    st: &mut PreviewState,
+    picked: Option<&Viewed>,
+    (draft, fills, earlier): (&Draft, &[MaterialFill], Option<&Drawn>),
+    label: &str,
+    mat_rgb: [u8; 3],
+    t: &Tokens,
+) {
+    let lying = Lying::of_draft(draft);
+    let Some(media) = media(&lying) else {
+        return;
+    };
+    let rect = ui.max_rect();
+    let stage = Stage::set(ui, st, picked, (rect, media, lying.bounds), mat_rgb, t);
+    stage.earlier(st, earlier);
+    let (painter, view) = (&stage.painter, &stage.view);
+    canvas::draw_material_fills(painter, view, fills, &mut st.painted);
+    let weed = (
+        canvas::weed_rgb(stage.mat_rgb, t),
+        cut::weed_look(std::iter::empty(), view),
     );
-    let lowest = rect.top() + canvas::RULER + metrics::SPACE_4 + galley.size().y;
-    let at = pos2(
-        top.left()
-            .max(rect.left() + canvas::RULER + metrics::SPACE_4),
-        (top.top() - metrics::SPACE_4).max(lowest),
-    );
-    let at = at - vec2(0.0, galley.size().y);
-    let title = Rect::from_min_size(at, galley.size());
-    let mut texts = vec![(title, label.to_string())];
-    if let Some(b) = bounds {
-        texts.extend(dimension_arrows(&painter, &view, b, title, t));
+    for step in &draft.steps {
+        let ink = canvas::step_rgb(t, step.step.colour.0, stage.mat_rgb);
+        cut::draw_toolpaths(
+            painter,
+            view,
+            rect,
+            (&step.toolpaths, kurbo::Point::ZERO),
+            step.toolpaths.len(),
+            (stage.contrast, ink, weed),
+            &std::collections::HashMap::new(),
+            &mut LabelCache::default(),
+            LINES,
+            None,
+        );
     }
-    // Over the mat (the view is closer than the whole mat, or a roll goes on
-    // above) it stands on a plate, readable on any mat.
-    let on = title.expand(metrics::SPACE_2);
-    let goes_on_above = m.roll.is_some_and(|r| r.edge == Edge::Bottom);
-    if goes_on_above || on.intersects(top) {
-        painter.rect_filled(on, t.radius, t.panel);
+    stage.finish(ui, st, picked, label, t);
+}
+
+/// The media a job is drawn on, and what stands over it.
+struct Stage {
+    painter: egui::Painter,
+    view: CanvasView,
+    rect: Rect,
+    media: MediaDraw,
+    /// The media, in mat mm.
+    fit: kurbo::Rect,
+    /// What the job cuts there.
+    bounds: Option<kurbo::Rect>,
+    fits: Fits,
+    /// The colour of the mat as it is drawn, and one that stands out from it.
+    mat_rgb: [u8; 3],
+    contrast: egui::Color32,
+}
+
+impl Stage {
+    /// Pans and zooms the view, and draws the media.
+    fn set(
+        ui: &Ui,
+        st: &mut PreviewState,
+        picked: Option<&Viewed>,
+        (rect, (mut media, fit), bounds): (Rect, (MediaDraw, kurbo::Rect), Option<kurbo::Rect>),
+        mat_rgb: [u8; 3],
+        t: &Tokens,
+    ) -> Self {
+        media.mat_rgb = mat_rgb;
+        let fits = [
+            Some((FitTo::Mat, fit, canvas::fit_rect(rect))),
+            bounds.map(|b| (FitTo::Job, b, job_room(rect))),
+        ];
+        navigate(ui, st, picked, rect, fits);
+        let view = st.view;
+        let painter = ui.painter_at(rect);
+        let (mat_rgb, contrast) = canvas::draw_media(&painter, rect, &view, media, true, t);
+        Self {
+            painter,
+            view,
+            rect,
+            media,
+            fit,
+            bounds,
+            fits,
+            mat_rgb,
+            contrast,
+        }
     }
-    painter.galley(at, galley, t.text_dim);
-    canvas::draw_rulers(&painter, rect, &view, t);
-    readable(ui, texts);
-    let why = bounds.is_none().then_some(CUTS_NOTHING);
-    zoom_buttons(ui, st, picked, rect, fits, (ZOOM_TO_FIT_CARD, why));
+
+    /// Draws the earlier cuts the sheet was packed around.
+    fn earlier(&self, st: &mut PreviewState, drawn: Option<&Drawn>) {
+        if let Some(drawn) = drawn {
+            let fills = Some(&mut st.painted_earlier);
+            crate::ui::earlier::paint(&self.painter, &self.view, self.mat_rgb, drawn, fills);
+        }
+    }
+
+    /// Draws the arrows, the machine and mat, the rulers and the buttons.
+    fn finish(
+        self,
+        ui: &mut Ui,
+        st: &mut PreviewState,
+        picked: Option<&Viewed>,
+        label: &str,
+        t: &Tokens,
+    ) {
+        let Self {
+            painter,
+            view,
+            rect,
+            media: m,
+            fit,
+            bounds,
+            fits,
+            ..
+        } = self;
+        // The machine and mat above the media, inside the canvas.
+        let top = view.rect_to_screen(fit);
+        let galley = painter.layout_no_wrap(
+            label.to_string(),
+            fonts::medium(metrics::TEXT_SECONDARY),
+            t.text_dim,
+        );
+        let lowest = rect.top() + canvas::RULER + metrics::SPACE_4 + galley.size().y;
+        let at = pos2(
+            top.left()
+                .max(rect.left() + canvas::RULER + metrics::SPACE_4),
+            (top.top() - metrics::SPACE_4).max(lowest),
+        );
+        let at = at - vec2(0.0, galley.size().y);
+        let title = Rect::from_min_size(at, galley.size());
+        let mut texts = vec![(title, label.to_string())];
+        if let Some(b) = bounds {
+            texts.extend(dimension_arrows(&painter, &view, b, title, t));
+        }
+        // Over the mat (the view is closer than the whole mat, or a roll goes on
+        // above) it stands on a plate, readable on any mat.
+        let on = title.expand(metrics::SPACE_2);
+        let goes_on_above = m.roll.is_some_and(|r| r.edge == Edge::Bottom);
+        if goes_on_above || on.intersects(top) {
+            painter.rect_filled(on, t.radius, t.panel);
+        }
+        painter.galley(at, galley, t.text_dim);
+        canvas::draw_rulers(&painter, rect, &view, t);
+        readable(ui, texts);
+        let why = bounds.is_none().then_some(CUTS_NOTHING);
+        zoom_buttons(ui, st, picked, rect, fits, (ZOOM_TO_FIT_CARD, why));
+    }
 }
 
 /// The part of the preview `rect` a job is fitted into: with room for the
@@ -941,7 +1258,7 @@ type Fits = [Option<(FitTo, kurbo::Rect, Rect)>; 2];
 /// Pans and zooms the view in `rect` like the Prepare canvas. A new pick
 /// shows the whole mat or picture; the view follows its room as long as
 /// the person has not moved it.
-fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Pick>, rect: Rect, fits: Fits) {
+fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Viewed>, rect: Rect, fits: Fits) {
     let was = st.fitted_to(picked);
     // What it shows, else the whole (a new pick, or its plan just came).
     let now = was.and_then(|(to, moved)| {
@@ -987,7 +1304,7 @@ fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Pick>, rect: Rect, f
 fn zoom_buttons(
     ui: &mut Ui,
     st: &mut PreviewState,
-    picked: Option<&Pick>,
+    picked: Option<&Viewed>,
     rect: Rect,
     fits: Fits,
     (card, why): (&str, Option<&str>),
@@ -1016,6 +1333,29 @@ fn zoom_buttons(
     }
 }
 
+/// `why` alone in the middle: there is no sheet to draw.
+fn note_view(ui: &mut Ui, why: &str, t: &Tokens) {
+    let rect = ui.max_rect();
+    let note = centred(ui.painter(), rect, why, t);
+    let at = pos2(rect.center().x, rect.center().y - note.size().y / 2.0);
+    let on = note.rect.translate(at.to_vec2());
+    ui.painter_at(rect).galley(at, note, t.text_dim);
+    readable(ui, [(on, why.to_string())]);
+}
+
+/// `text` in lines that are centred each, for the view `rect`.
+fn centred(painter: &egui::Painter, rect: Rect, text: &str, t: &Tokens) -> Arc<egui::Galley> {
+    let wrap = (rect.width() - 2.0 * metrics::SPACE_24).max(metrics::LABEL_MAX);
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_string(),
+        metrics::secondary(),
+        t.text_dim,
+        wrap.min(metrics::SMALL_DIALOG_W * 1.5),
+    );
+    job.halign = egui::Align::Center;
+    painter.layout_job(job)
+}
+
 /// The picture of a job without a plan: as large as fits between the
 /// machine and mat (when known) at the top and `why` at the bottom, panned
 /// and zoomed there like a plan. Without a picture `why` stands alone in
@@ -1027,7 +1367,7 @@ fn zoom_buttons(
 fn picture_view(
     ui: &mut Ui,
     st: &mut PreviewState,
-    picked: Option<&Pick>,
+    picked: Option<&Viewed>,
     key: &RowKey,
     source: JobPicture,
     why: &'static str,
@@ -1047,16 +1387,7 @@ fn picture_view(
         None => (None, false),
     };
     let painter = ui.painter_at(rect);
-    let wrap = (rect.width() - 2.0 * metrics::SPACE_24).max(metrics::LABEL_MAX);
-    // Centred line by line.
-    let mut job = egui::text::LayoutJob::simple(
-        why.to_string(),
-        metrics::secondary(),
-        t.text_dim,
-        wrap.min(metrics::SMALL_DIALOG_W * 1.5),
-    );
-    job.halign = egui::Align::Center;
-    let note = painter.layout_job(job);
+    let note = centred(&painter, rect, why, t);
     // The label keeps clear of the buttons in the corner.
     let buttons = 2.0 * icon_button_width(ui, IconLook::Boxed) + 3.0 * metrics::SPACE_8;
     let label = label.map(|label| {

@@ -158,7 +158,7 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
     );
     assert_eq!(
         switcher::HOME_BAND_LINE,
-        "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux)."
+        "Drop an SVG, PDF, Illustrator or DXF file, a picture or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux)."
     );
 }
 
@@ -436,7 +436,7 @@ fn machines_is_a_workspace_of_its_own() {
             "flatcraft-machine-list-rail"
         )
     );
-    assert_eq!(p.what, "your machines, with what each one is doing");
+    assert_eq!(p.what, "your machines and what each one is doing");
     assert_eq!(
         (p.default_width, p.min_width, p.auto_below),
         (

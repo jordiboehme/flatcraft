@@ -11,7 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::kept::{Entries, edit_json, entry, pack, rehash, unpack};
 use common::{Dirs, LETTER_O, dirs, import_svg, run, session};
-use flatcraft_core::document::{Mirror, ObjectId};
+use flatcraft_core::document::{Document, Mirror, ObjectId};
+use flatcraft_core::project;
 use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{
@@ -19,20 +20,24 @@ use flatcraft_device::{
     Transport, TransportError,
 };
 use flatcraft_engine::calibrate;
+use flatcraft_engine::cut_list::store::read_picture_at;
+use flatcraft_engine::cut_list::{CutDesign, Entry, EntryId, take};
 use flatcraft_engine::cutlog::{self, Calibration, CutEntry, CutLanguage, CutLog};
 use flatcraft_engine::jobs::freeze::freeze_built;
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::state::{Again, Then};
 use flatcraft_engine::jobs::stored::{
-    self, Logged, NotKept, StoredJob, Unusable, WriteError, keep_ids, look, not_kept, read, sweep,
-    write,
+    self, Logged, NoDesign, NotKept, StoredJob, Unusable, WriteError, keep_ids, look, not_kept,
+    read, sweep, write,
 };
 use flatcraft_engine::jobs::{
     FrozenJob, FrozenStep, JobId, JobState, JobView, Payload, TransportFactory, freeze,
 };
 use flatcraft_engine::machines::{Machine, MachineId, Machines, SaveTo};
 use flatcraft_engine::prefs::{JobsListLimit, Preferences};
+use flatcraft_engine::save_file::{self, Taken};
 use flatcraft_engine::session::{Origin, Session};
+use flatcraft_engine::unlocked;
 use flatcraft_path::Toolpath;
 use kurbo::Point;
 use serde_json::{Value, json};
@@ -48,7 +53,7 @@ const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" hei
 const BLOB: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="21mm" height="21mm" viewBox="0 0 21 21"><path fill="red" d="M 1.23456789 10C1 4.7654321 5.1 1 10 1.00001Q20 1 20 10.3333333333T10 20ZM8 8H12V12H8Z"/></svg>"#;
 
 /// The open document frozen for a machine with the preset `preset`.
-fn frozen_on(s: &Session, preset: &str, only: Option<&[u64]>) -> FrozenJob {
+pub(crate) fn frozen_on(s: &Session, preset: &str, only: Option<&[u64]>) -> FrozenJob {
     let mut m = s.machines.list[0].clone();
     m.profile_id = preset.into();
     let only: Option<BTreeSet<ObjectId>> =
@@ -186,6 +191,8 @@ fn assert_same_step(a: &FrozenStep, b: &FrozenStep) {
         payload: b.payload.clone(),
         result: None,
         stored: b.stored.clone(),
+        // Looked up again when the job runs again, not kept.
+        panel: None,
         ..a.clone()
     };
     assert_eq!(&rest, b);
@@ -1348,6 +1355,7 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
         offset_mm: None,
         values_note: None,
         tool_note: None,
+        panel: None,
         pen_values: false,
         blade_cut_m: None,
         payload: Payload::Commands(payload),
@@ -1616,14 +1624,19 @@ fn a_job_run_again_is_kept_with_the_preset_and_media_of_then() {
 /// Transports that end each step as told, in order; done when nothing is
 /// left to tell. The second is the preset the machines use now.
 #[derive(Clone, Default)]
-struct Ends(
+pub(crate) struct Ends(
     Arc<Mutex<Vec<Result<(), TransportError>>>>,
     Arc<Mutex<Option<PlotterProfile>>>,
 );
 
 impl Ends {
-    fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
+    pub(crate) fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
         *self.0.lock().unwrap() = ends.into_iter().collect();
+    }
+
+    /// The preset the machine has now, for a job that is run again.
+    pub(crate) fn has(&self, profile: PlotterProfile) {
+        *self.1.lock().unwrap() = Some(profile);
     }
 }
 
@@ -1666,7 +1679,7 @@ impl TransportFactory for Ends {
 /// A session with the machines File Output, "Bench" (a test machine),
 /// "Cameo" (USB) and "Cricut" (export) on scripted transports, and a
 /// blade and a pen step on the mat.
-fn workshop(d: &Dirs) -> (Session, Ends) {
+pub(crate) fn workshop(d: &Dirs) -> (Session, Ends) {
     let out = d.out.path().to_path_buf();
     let mut m = Machines::seeded(Some(out.clone()));
     for (id, name) in [
@@ -1699,13 +1712,18 @@ fn workshop(d: &Dirs) -> (Session, Ends) {
     (s, ends)
 }
 
-fn frozen_for(s: &Session, machine: &str) -> FrozenJob {
-    let m = s.machines.list.iter().find(|m| m.name == machine).unwrap();
-    freeze(s, s.doc().id(), m, None, None).unwrap_or_else(|e| panic!("freeze failed: {e}"))
+pub(crate) fn frozen_for(s: &Session, machine: &str) -> FrozenJob {
+    let m = machine_named(s, machine);
+    freeze(s, s.doc().id(), &m, None, None).unwrap_or_else(|e| panic!("freeze failed: {e}"))
+}
+
+fn machine_named(s: &Session, name: &str) -> Machine {
+    let named = s.machines.list.iter().find(|m| m.name == name);
+    named.unwrap().clone()
 }
 
 /// Polls `done` for at most ten seconds.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -1714,7 +1732,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The job once it ended; the person confirms every check.
-fn finished(s: &Session, id: JobId) -> JobView {
+pub(crate) fn finished(s: &Session, id: JobId) -> JobView {
     until("the job never ended", || {
         let state = s.jobs.get(id).unwrap().state;
         if matches!(state, JobState::Waiting(_)) {
@@ -1967,7 +1985,7 @@ fn five() -> Vec<CutEntry> {
     ]
 }
 
-fn set_limit(d: &Dirs, limit: JobsListLimit) {
+pub(crate) fn set_limit(d: &Dirs, limit: JobsListLimit) {
     let prefs = Preferences {
         jobs_list: limit,
         ..Preferences::default()
@@ -2298,4 +2316,517 @@ fn nothing_is_stored_through_a_linked_folder() {
     let why = view.not_stored.expect("it says why");
     assert!(why.contains("link"), "{why}");
     assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0);
+}
+
+// ------------------------------------------------------------------ the design
+
+fn saved_as_a_project(design: &Document) -> Value {
+    project::to_value(design).unwrap()
+}
+
+fn log_entry(d: &Dirs, id: &str) -> CutEntry {
+    cutlog::read(d.config.path()).get(id).unwrap().clone()
+}
+
+/// Both reasons, from the row's look and from the whole read.
+fn why_none(d: &Dirs, id: &str) -> NoDesign {
+    let why = stored::design(d.config.path(), id).map(|_| ()).unwrap_err();
+    if let Some(entry) = cutlog::read(d.config.path()).get(id) {
+        assert_eq!(stored::design_head(d.config.path(), entry), Err(why));
+    }
+    why
+}
+
+fn design_file(d: &Dirs, id: &str) -> PathBuf {
+    stored::design_path(d.config.path(), id).unwrap()
+}
+
+#[test]
+fn a_finished_job_keeps_its_design() {
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    let cameo = machine_named(&s, "Cameo");
+    let first = s.doc().document.objects[0].id;
+    for only in [None, Some(BTreeSet::from([first]))] {
+        let knife = flatcraft_engine::commands::knife_for(&s.profiles, &cameo.profile_id);
+        let chosen = only.as_ref().map(|ids| (ids, knife));
+        let job = freeze(&s, s.doc().id(), &cameo, None, chosen).unwrap();
+        let taken = take::snapshot(&s, s.doc().id(), only.clone(), Some(&cameo.id.0));
+        let (want, want_design, _) = taken.unwrap().finish().unwrap();
+        // The design is the one of the click.
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [first], "x_mm": 90, "y_mm": 90 }),
+        );
+        let view = finished(&s, s.jobs.submit(job));
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        run(&mut s, "edit.undo", json!({}));
+
+        let logged = log_entry(&d, &view.entry_id);
+        let head = stored::design_head(d.config.path(), &logged).unwrap();
+        let design = stored::design(d.config.path(), &view.entry_id).unwrap();
+        assert_eq!(
+            saved_as_a_project(&design),
+            saved_as_a_project(&want_design)
+        );
+        assert_eq!(design.objects.len(), if only.is_some() { 1 } else { 2 });
+        assert_eq!(head.job, want.job);
+        assert_eq!(head.size_mm, want.size_mm);
+        assert_eq!(head.machine, want.machine);
+        assert_eq!(head.machine_name, "Cameo");
+        assert_eq!(head.plotter_name, want.plotter_name);
+        assert_eq!(head.media_name, want.media_name);
+        assert!(!head.media_name.is_empty() && !head.plotter_name.is_empty());
+        assert_eq!(head.id.0, view.entry_id);
+        assert_eq!((&head.name, &head.date), (&logged.document, &logged.date));
+        assert_eq!((head.count, head.left), (1, None));
+    }
+}
+
+#[test]
+fn why_there_is_none() {
+    let d = dirs();
+    let (s, _) = workshop(&d);
+    let done = || finished(&s, s.jobs.submit(frozen_for(&s, "Cameo"))).entry_id;
+
+    // As a job of 0.5.0: its data and no design.
+    let older = done();
+    std::fs::remove_file(design_file(&d, &older)).unwrap();
+    assert_eq!(why_none(&d, &older), NoDesign::Missing);
+
+    let damaged = done();
+    let other = done();
+    std::fs::write(design_file(&d, &damaged), b"not a zip").unwrap();
+    assert_eq!(why_none(&d, &damaged), NoDesign::Damaged);
+    // The design of another job under this name.
+    std::fs::copy(design_file(&d, &other), design_file(&d, &damaged)).unwrap();
+    assert_eq!(why_none(&d, &damaged), NoDesign::Damaged);
+
+    // What the log says, for a job without a file.
+    let mut entry = log_entry(&d, &older);
+    entry.designs = vec![CutDesign {
+        entry: None,
+        name: "Fox".into(),
+        count: 1,
+    }];
+    let why = stored::design_head(d.config.path(), &entry);
+    assert_eq!(why, Err(NoDesign::Joined));
+    entry.designs.clear();
+    entry.calibration = Some(Calibration::OffsetSeries {
+        offsets_mm: vec![0.4],
+    });
+    let why = stored::design_head(d.config.path(), &entry);
+    assert_eq!(why, Err(NoDesign::NotForThisKind));
+
+    // The simulator leaves no entry and no file.
+    let mut s = session(&d);
+    s.use_transports(Box::new(Ends::default()));
+    import_svg(&mut s, "square", SQUARE);
+    let job = frozen_on(&s, &format!("simulator:{CAMEO}"), None);
+    let view = finished(&s, s.jobs.submit(job));
+    assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+    assert!(!design_file(&d, &view.entry_id).exists());
+    assert_eq!(why_none(&d, &view.entry_id), NoDesign::NotForThisKind);
+
+    // A test cut and a force ladder.
+    let id = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let preset = s.machines.list[0].profile_id.clone();
+    let ladder = frozen_on(&s, &preset, None);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["force_ladder"] }),
+    );
+    let alone = frozen_on(&s, &preset, Some(&[id]));
+    for job in [ladder, alone] {
+        let view = finished(&s, s.jobs.submit(job));
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        assert!(!design_file(&d, &view.entry_id).exists());
+        assert_eq!(why_none(&d, &view.entry_id), NoDesign::NotForThisKind);
+    }
+
+    assert_eq!(
+        [
+            NoDesign::Missing,
+            NoDesign::NotForThisKind,
+            NoDesign::Joined,
+            NoDesign::Damaged
+        ]
+        .map(NoDesign::text),
+        [
+            "FlatCraft has no design of this job. Jobs sent before 0.6.0 and jobs with a test pattern don't keep one.",
+            "FlatCraft keeps no design for this kind of job.",
+            "This job was cut together. \"Run it again\" repeats the whole sheet.",
+            "The design of this job can't be read any more.",
+        ]
+    );
+}
+
+/// The design of every job of a plotter goes where its data goes.
+#[test]
+fn the_design_goes_with_the_job() {
+    let d = dirs();
+    for e in five() {
+        cutlog::append(d.config.path(), &e).unwrap();
+    }
+    let folder = d.config.path().join(stored::DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    let put = |name: &str| std::fs::write(folder.join(name), b"data").unwrap();
+    for id in ["a", "b", "c", "d", "e"] {
+        put(&format!("{id}.fcjob"));
+        put(&format!("{id}.fcdesign"));
+    }
+    set_limit(&d, JobsListLimit::Last(3));
+    sweep(d.config.path(), SystemTime::now());
+    let names = || {
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let both = |ids: &[&str]| -> Vec<String> {
+        let of = |id: &&str| [format!("{id}.fcdesign"), format!("{id}.fcjob")];
+        ids.iter().flat_map(of).collect()
+    };
+    assert_eq!(names(), both(&["a", "b", "d", "e"]));
+
+    // Left behind by 0.5.0, which removes the job file only, and by a
+    // write that crashed.
+    put("orphan.fcdesign");
+    put(".b.fcdesign.12.3.tmp");
+    sweep(d.config.path(), later(HOUR / 6));
+    assert_eq!(names().len(), 10);
+    sweep(d.config.path(), later(2 * HOUR));
+    assert_eq!(names(), both(&["a", "b", "d", "e"]));
+    std::fs::remove_file(folder.join("a.fcjob")).unwrap();
+    let removed = r#"{"kind":"entry_removed","id":"a"}"#;
+    let log = d.config.path().join(cutlog::FILE);
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, format!("{text}{removed}\n")).unwrap();
+    sweep(d.config.path(), SystemTime::now());
+    assert_eq!(names(), both(&["b", "d", "e"]));
+
+    // Removed from the journal by the person.
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    let id = finished(&s, s.jobs.submit(frozen_for(&s, "Bench"))).entry_id;
+    assert!(design_file(&d, &id).exists());
+    s.remove_cut_entries(std::slice::from_ref(&id)).unwrap();
+    assert!(!design_file(&d, &id).exists());
+    assert!(!stored::path(d.config.path(), &id).unwrap().exists());
+}
+
+#[test]
+fn run_it_again_takes_the_design_along() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let first = finished(&s, s.jobs.submit(job)).entry_id;
+    let kept = stored::design(d.config.path(), &first).unwrap();
+    let file = flatcraft_engine::save_file::stored(d.config.path(), &first).unwrap();
+    assert!(file.design.is_held());
+
+    let s = Mutex::new(s);
+    for only in [None, Some(1)] {
+        let id = unlocked::run_again(&s, &first, only).unwrap();
+        // Even when the first one is gone before this one ends.
+        if only.is_some() {
+            s.lock()
+                .unwrap()
+                .remove_cut_entries(std::slice::from_ref(&first))
+                .unwrap();
+        }
+        let view = finished(&s.lock().unwrap(), id);
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        let design = stored::design(d.config.path(), &view.entry_id).unwrap();
+        assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
+        let head = stored::design_head(d.config.path(), &log_entry(&d, &view.entry_id)).unwrap();
+        assert_eq!(head.job.steps.len(), 2);
+    }
+}
+
+/// The repeat is queued and waits at its start check: the old job and its
+/// files go, and the design still comes along.
+#[test]
+fn a_repeat_keeps_the_design_when_the_old_job_goes_first() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let first = finished(&s, s.jobs.submit(job)).entry_id;
+    let kept = stored::design(d.config.path(), &first).unwrap();
+
+    let s = Mutex::new(s);
+    let id = unlocked::run_again(&s, &first, None).unwrap();
+    let mut s = s.into_inner().unwrap();
+    until("the repeat never waited", || {
+        matches!(s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+    });
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    assert!(!design_file(&d, &first).exists());
+    let view = finished(&s, id);
+    assert_eq!(
+        (&view.state, &view.not_stored, &view.design_not_kept),
+        (&JobState::Done, &None, &None)
+    );
+    let design = stored::design(d.config.path(), &view.entry_id).unwrap();
+    assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
+}
+
+/// An old design that cannot be read stops no repeat: the job runs, can run
+/// again, and says at its end that it has no design.
+#[test]
+fn a_damaged_old_design_is_said_at_the_end_of_a_repeat() {
+    const WHY: &str = "The design of this job could not be kept for the cut list: \
+                       the old design can't be read any more";
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let done = || finished(&s, s.jobs.submit(frozen_for(&s, "Cameo"))).entry_id;
+    let (junk, other, gone, another) = (done(), done(), done(), done());
+    // Not a zip, and the design of another job under this name.
+    std::fs::write(design_file(&d, &junk), b"not a zip").unwrap();
+    std::fs::copy(design_file(&d, &another), design_file(&d, &other)).unwrap();
+    std::fs::remove_file(design_file(&d, &gone)).unwrap();
+
+    let s = Arc::new(Mutex::new(s));
+    for (i, (first, why)) in [(junk, Some(WHY)), (other, Some(WHY)), (gone, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = unlocked::run_again(&s, &first, None).unwrap();
+        let view = finished(&s.lock().unwrap(), id);
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        assert_eq!(view.design_not_kept.as_deref(), why);
+        assert_eq!(look(d.config.path(), &view.entry_id), Ok(()));
+        assert!(!design_file(&d, &view.entry_id).exists());
+
+        let file = save_file::stored(d.config.path(), &first).unwrap();
+        let to = d.out.path().join(format!("again{i}.gpgl"));
+        let saved = save_file::save(&s, &file, &to, Taken::Refuse, Origin::User).unwrap();
+        assert_eq!(saved.not_stored, None);
+        assert_eq!(saved.design_not_kept.as_deref(), why);
+    }
+}
+
+/// The runner keeps ended jobs until the app closes, but not their designs.
+#[test]
+fn an_ended_job_lets_go_of_its_design() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let held = |id| s.jobs.frozen(id).unwrap().design.is_held();
+    let waiting = |id| {
+        until("the job never waited", || {
+            matches!(s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+        })
+    };
+
+    let id = s.jobs.submit(job.clone());
+    waiting(id);
+    assert!(held(id) && job.design.is_held());
+    finished(&s, id);
+    assert!(!held(id), "written");
+
+    // Refused: a folder is in the way of the design's file.
+    let id = s.jobs.submit(frozen_for(&s, "Cameo"));
+    let entry = s.jobs.get(id).unwrap().entry_id;
+    std::fs::create_dir_all(design_file(&d, &entry).join("in the way")).unwrap();
+    assert!(finished(&s, id).design_not_kept.is_some());
+    assert!(!held(id), "refused");
+
+    // Never run.
+    let id = s.jobs.submit(frozen_for(&s, "Cameo"));
+    waiting(id);
+    s.jobs.cancel(id);
+    until("still held", || !held(id));
+}
+
+/// The [`workshop`] with a bridged stencil O, and a square with a linked
+/// outline around it.
+fn bridged_and_outlined(s: &mut Session) {
+    let o = s.doc().document.objects[0].id.0;
+    let square = import_svg(s, "square", SQUARE);
+    for (id, x) in [(o, 20), (square, 100)] {
+        run(
+            s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": 20 }),
+        );
+    }
+    run(
+        s,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "stencil" }),
+    );
+    let bridge = json!({ "points_mm": [[16.0, 30.0], [28.0, 30.0]] });
+    run(s, "object.add_bridge", bridge);
+    let around = json!({ "ids": [square], "distance_mm": 3, "cut_original": true });
+    run(s, "object.offset", around);
+}
+
+/// A repeat neither narrows nor measures: the saved design is taken over.
+#[test]
+fn a_repeat_takes_the_saved_design_over_as_it_is() {
+    let d = dirs();
+    let (mut s, ends) = workshop(&d);
+    bridged_and_outlined(&mut s);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let first = finished(&s, s.jobs.submit(job)).entry_id;
+    let was = stored::design_head(d.config.path(), &log_entry(&d, &first)).unwrap();
+    let kept = stored::design(d.config.path(), &first).unwrap();
+    assert_eq!(kept.objects.len(), 5, "with the bridge and the outline");
+    assert!(was.size_mm.0 > 20.0 && was.size_mm.1 > 10.0);
+    let picture = |id: &str| read_picture_at(&design_file(&d, id));
+
+    let s = Arc::new(Mutex::new(s));
+    let file = save_file::stored(d.config.path(), &first).unwrap();
+    let to = d.out.path().join("again.gpgl");
+    let saved = save_file::save(&s, &file, &to, Taken::Refuse, Origin::User).unwrap();
+    let again = |id: &str| {
+        let id = unlocked::run_again(&s, id, None).unwrap();
+        let view = finished(&s.lock().unwrap(), id);
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        view.entry_id
+    };
+    let second = again(&first);
+    let third = again(&second);
+    for id in [saved.entry_id.unwrap(), second, third] {
+        let entry = log_entry(&d, &id);
+        let head = stored::design_head(d.config.path(), &entry).unwrap();
+        assert_eq!(head.size_mm, was.size_mm);
+        let design = stored::design(d.config.path(), &id).unwrap();
+        assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
+        assert_eq!(picture(&id), picture(&first));
+        let want = Entry {
+            id: EntryId(id),
+            name: was.name.clone(),
+            date: entry.date,
+            ..was.clone()
+        };
+        assert_eq!(head, want);
+    }
+}
+
+/// Test patterns belong to their project: a job that cuts one keeps no
+/// design, and that is no failure.
+#[test]
+fn a_job_with_a_test_pattern_keeps_no_design() {
+    let d = dirs();
+    let (mut s, ends) = workshop(&d);
+    let square = s.doc().document.objects[0].id;
+    run(&mut s, "tools.test_patterns", json!({ "tests": ["peel"] }));
+    let whole = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(whole.profile.clone());
+    let cameo = machine_named(&s, "Cameo");
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &cameo.profile_id);
+    let only = BTreeSet::from([square]);
+    let without = freeze(&s, s.doc().id(), &cameo, None, Some((&only, knife))).unwrap();
+
+    let view = finished(&s, s.jobs.submit(without));
+    assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+    assert!(design_file(&d, &view.entry_id).exists(), "left out");
+
+    let first = finished(&s, s.jobs.submit(whole));
+    let s = Mutex::new(s);
+    let again = unlocked::run_again(&s, &first.entry_id, None).unwrap();
+    let again = finished(&s.lock().unwrap(), again);
+    for view in [first, again] {
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        assert_eq!(look(d.config.path(), &view.entry_id), Ok(()));
+        assert!(!design_file(&d, &view.entry_id).exists());
+        assert_eq!(why_none(&d, &view.entry_id), NoDesign::Missing);
+    }
+}
+
+/// An outline around an object that waits cannot be narrowed: the design is
+/// refused, and nothing else of the job.
+#[test]
+fn a_design_that_cannot_be_kept_leaves_the_job() {
+    let d = dirs();
+    let mut s = session(&d);
+    s.use_transports(Box::new(Ends::default()));
+    let rect = |s: &mut Session, x: f64, y: f64, w: f64| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="10mm" viewBox="0 0 {w} 10"><path d="M0 0H{w}V10H0Z"/></svg>"#
+        );
+        let id = import_svg(s, "r", &svg);
+        run(
+            s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+        );
+        id
+    };
+    let c = rect(&mut s, 50.0, 10.0, 30.0);
+    let a = rect(&mut s, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, 30.0, 10.0, 10.0);
+    let lone = rect(&mut s, 120.0, 60.0, 10.0);
+    let frame = json!({ "x": 10.0, "y": 10.0, "w": 27.0, "h": 11.0 });
+    let group = json!({ "ids": [a, b, c], "frame": frame });
+    run(&mut s, "group.auto_arrange", group);
+    let around =
+        json!({ "ids": [c, lone], "distance_mm": 2, "one_outline": true, "cut_original": true });
+    run(&mut s, "object.offset", around);
+    let preset = s.machines.list[0].profile_id.clone();
+    let job = frozen_on(&s, &preset, None);
+    let view = finished(&s, s.jobs.submit(job));
+    assert_eq!(view.state, JobState::Done);
+    assert_eq!(view.not_stored, None, "it can run again");
+    let why = view.design_not_kept.expect("it says why");
+    assert!(why.contains(take::OUTLINE_WAITS), "{why}");
+    assert!(
+        why.starts_with("The design of this job could not be kept"),
+        "{why}"
+    );
+    assert_eq!(look(d.config.path(), &view.entry_id), Ok(()));
+    assert!(cutlog::read(d.config.path()).get(&view.entry_id).is_some());
+    assert!(!design_file(&d, &view.entry_id).exists());
+}
+
+/// A job of a project of format version 2 keeps the page it cuts.
+#[test]
+fn a_job_of_a_later_pdf_page_reads_back_the_same() {
+    let d = dirs();
+    let pdf = flatcraft_import::pdf::testing::pages_pdf(
+        &[
+            ("/MediaBox [0 0 200 200]", b"20 20 50 30 re S"),
+            ("/MediaBox [0 0 200 200]", b"20 20 80 30 re S"),
+        ],
+        &[],
+    );
+    let mut doc = Document::new(flatcraft_core::document::JobSettings::single(
+        "cameo2",
+        "cardstock-light",
+        "a4",
+    ));
+    let source = flatcraft_core::document::Source::Pdf {
+        name: "s.pdf".into(),
+        bytes: pdf.into(),
+        page: 1,
+        real_size: false,
+    };
+    let id = doc.add("second page".into(), source, vec![]);
+    doc.get_mut(id).unwrap().transform.center_mm = Point::new(60.0, 60.0);
+    let path = d.out.path().join("p.flatcraft");
+    project::save(&doc, &path).unwrap();
+    let mut s = session(&d);
+    run(&mut s, "project.open", json!({ "path": path }));
+    let width = s.doc().document.objects[0].local_bounds.width();
+    assert!((width - 80.0 * 25.4 / 72.0).abs() < 0.01, "{width}");
+    let job = frozen_on(&s, CAMEO, None);
+    assert_same(&job, &there_and_back(&d, &job));
 }

@@ -44,6 +44,7 @@ impl RunControl for Scripted {
             Checkpoint::Stop
         }
     }
+    fn begins(&mut self) {}
 }
 
 fn line(x0: f64, x1: f64, y: f64) -> EmitPath {

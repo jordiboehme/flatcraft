@@ -107,10 +107,11 @@ fn shot_session_on(
     s
 }
 
-/// A hand for the shots in which nothing is written.
+/// A hand for the shots in which nothing is written. It has the name of the
+/// model that wrote the lines in the shots, so their Hand is Built-in.
 fn idle_hand() -> Handwriter {
     Handwriter::made_up(
-        "idle",
+        "ductus-base",
         Arc::new(|_, _, _, _| unreachable!("nothing writes")),
     )
 }
@@ -444,6 +445,10 @@ fn usb_session(
         });
         written.unwrap();
         g.machines = fresh;
+        // The question which blade is in was answered long ago.
+        for id in &added {
+            g.leave_blade_question(id).unwrap();
+        }
     }
     (s, added)
 }
@@ -614,6 +619,74 @@ fn jobs(theme: Theme, out: Out) {
     put(&mut h, out, theme);
     // Nothing waits for an answer when the shot is done.
     runner.cancel(job);
+}
+
+/// A rocket for the cut list, in three parts that stay together.
+const LIST_ROCKET_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="80mm" viewBox="0 0 100 100"><path fill-rule="evenodd" d="M50 4C66 18 70 42 68 66L32 66C30 42 34 18 50 4Z M50 30A9 9 0 1 0 50.01 30Z"/><path d="M30 46L12 74L30 69Z M70 46L88 74L70 69Z"/><path d="M40 71L60 71C60 82 54 90 50 98C46 90 40 82 40 71Z"/></svg>"#;
+
+/// A star for the cut list.
+const STAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="58mm" height="58mm" viewBox="0 0 100 100"><path d="M50 4L62 36L96 38L69 59L79 92L50 73L21 92L31 59L4 38L38 36Z"/></svg>"#;
+
+/// A name tag with a hole for the string, for another material.
+const TAG_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="40mm" viewBox="0 0 80 40"><path fill-rule="evenodd" d="M16 0H80V40H16L0 26V14Z M12 17A3 3 0 1 0 12.01 17Z"/></svg>"#;
+
+/// Waits for the plan of the packed sheet. It starts after a pause of the
+/// window's clock, which stands still in the shots.
+fn sheet_planned(h: &mut AppHarness, clock: &Clock) {
+    use flatcraft::ui::jobs::together::{PAUSE, PLANNING};
+    *clock.lock().unwrap() += PAUSE + Duration::from_millis(1);
+    let start = Instant::now();
+    settle(h);
+    while h.query_by_label(PLANNING).is_some() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no plan");
+        std::thread::sleep(Duration::from_millis(20));
+        settle(h);
+    }
+}
+
+/// Jobs with a cut list for a roll of a Jinka XL Pro 721: three designs in
+/// turquoise vinyl are ticked and packed, a name tag of cardstock does not
+/// go with them. Nothing is sent.
+fn cut_list(theme: Theme, out: Out) {
+    use flatcraft::ui::jobs::cut_list as list;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = usb_session(&dir, theme, &[JINKA]);
+    run(&s, "job.set_plotter", json!({ "id": JINKA.0.0 }));
+    run(&s, "job.set_media", json!({ "id": "roll" }));
+    run(&s, "job.set_roll_width", json!({ "width_mm": 300 }));
+    const VINYL: &str = "adhesive-vinyl-permanent";
+    // The last one put on the list is on top.
+    let designs = [
+        ("Name tag", TAG_SVG, 6, "cardstock-light", "#E9D8A6"),
+        ("Star", STAR_SVG, 5, VINYL, SIGN_COLOUR),
+        ("Coffee cup", CUP_SVG, 2, VINYL, SIGN_COLOUR),
+        ("Rocket", LIST_ROCKET_SVG, 3, VINYL, SIGN_COLOUR),
+    ];
+    for (name, svg, count, material, colour) in designs {
+        run(&s, "job.set_material", json!({ "id": material }));
+        let step = run(&s, "steps.list", json!({}))["steps"][0]["id"].clone();
+        let values = json!({ "id": step, "speed": 5, "force": 10, "passes": 1, "material_colour": colour });
+        run(&s, "steps.set", values);
+        let id = run(&s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"].clone();
+        let item = json!({ "ids": [id], "name": name, "count": count });
+        run(&s, "cut_list.add", item);
+        // The list sorts by the time they were put there.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    run(&s, "document.new", json!({}));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let mut h = harness_clocked(&dir, s, &clock);
+    on_the_bus(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    settle(&mut h);
+    for name in ["Rocket", "Coffee cup", "Star"] {
+        let name: &'static str = list::tick_name(name).leak();
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        settle(&mut h);
+    }
+    h.event(egui::Event::PointerGone);
+    sheet_planned(&mut h, &clock);
+    put(&mut h, out, theme);
 }
 
 /// A cup of coffee for the shop sign, drawn here.
@@ -2048,6 +2121,8 @@ fn rows_in(s: &SharedSession, g: u64, frame: kurbo::Rect) -> (usize, bool) {
         flatcraft_core::document::ObjectId(g),
         frame,
         knife,
+        &Default::default(),
+        &Default::default(),
     );
     let mut tops: Vec<f64> = a.places.iter().map(|p| p.at.y0).collect();
     tops.sort_by(f64::total_cmp);
@@ -2222,6 +2297,8 @@ fn auto_groups(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
+            &Default::default(),
         )
     };
     let mut rows: Vec<(f64, f64, f64)> = Vec::new();
@@ -2438,6 +2515,8 @@ fn auto_copy(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
+            &Default::default(),
         )
     };
     assert!(placed.overflow.is_empty(), "{:?} wait", placed.overflow);
@@ -3057,6 +3136,88 @@ fn save_site_crop(h: &mut AppHarness, name: &str, theme: Theme, crop: egui::Rect
         .unwrap();
 }
 
+/// The website's `drawing-size` slot: the window that asks how big a DXF is
+/// which names no unit, over Layout, at 2x. The drawing is a rocket of
+/// 120 x 180 made here.
+fn drawing_size_card(theme: Theme) {
+    use flatcraft::ui::import_ask::pages::Pic;
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let path = dir.path().join("rocket.dxf");
+    std::fs::write(&path, rocket_dxf()).unwrap();
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    twice_as_sharp(&mut h);
+    h.input_mut().dropped_files.push(Arc::new(Dropped(path)));
+    common::wait_for_long(&mut h);
+    // The next frame asks for the picture.
+    h.step();
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.is_none_or(|a| {
+            let mut pics = a.files.iter().flat_map(|f| f.pics());
+            pics.any(|p| !matches!(p, Pic::Ready(_)))
+        })
+    });
+    h.get_by_label("How big is this drawing?");
+    // Off every control, so no card shows.
+    h.hover_at(egui::pos2(30.0, 880.0));
+    settle(&mut h);
+    let middle = egui::pos2(WINDOW[0] / 2.0, WINDOW[1] / 2.0) + egui::Vec2::splat(MARGIN as f32);
+    let crop = egui::Rect::from_center_size(middle, egui::vec2(CARD[0], CARD[1]));
+    save_site_crop(&mut h, "drawing-size", theme, crop);
+}
+
+/// A file dropped on the window.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// A rocket of 120 x 180 without a unit: hull and window, fins and flame.
+fn rocket_dxf() -> String {
+    // x, y and the bulge to the next corner.
+    let outline = |colour: u8, corners: &[(f64, f64, f64)]| {
+        let mut e = format!(
+            "0\nLWPOLYLINE\n8\n0\n62\n{colour}\n90\n{}\n70\n1\n",
+            corners.len()
+        );
+        for (x, y, bulge) in corners {
+            e += &format!("10\n{x}\n20\n{y}\n42\n{bulge}\n");
+        }
+        e
+    };
+    let hull = [
+        (84.0, 40.0, 0.0),
+        (84.0, 110.0, 0.2),
+        (60.0, 180.0, 0.2),
+        (36.0, 110.0, 0.0),
+        (36.0, 40.0, 0.0),
+    ];
+    let right = [(84.0, 90.0, 0.0), (84.0, 45.0, 0.0), (120.0, 25.0, 0.2)];
+    let left = [(36.0, 90.0, 0.2), (0.0, 25.0, 0.0), (36.0, 45.0, 0.0)];
+    let flame = [(48.0, 34.0, 0.3), (60.0, 0.0, 0.3), (72.0, 34.0, 0.0)];
+    let shapes = [
+        outline(5, &hull),
+        outline(1, &right),
+        outline(1, &left),
+        outline(1, &flame),
+        "0\nCIRCLE\n8\n0\n62\n5\n10\n60\n20\n115\n40\n12\n".to_string(),
+    ];
+    format!(
+        "0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+        shapes.concat()
+    )
+}
+
 /// Line styles: a gift box net (`docs/images/box-net.svg`) imported as
 /// one object. Its outline is cut, the folds between the sides and of the
 /// flaps are Fold, the two edges of the tear strip are Tear-off and the
@@ -3185,7 +3346,7 @@ fn real_hand() -> Option<(String, LineWriter)> {
     let turn = Arc::new(Handwriter::from_file(file.into()))
         .take(Origin::User)
         .unwrap();
-    Some(turn.load().unwrap())
+    Some(turn.load(None).unwrap())
 }
 
 /// The real hand with fixed takes in place of a new one every time, so
@@ -3509,6 +3670,7 @@ fn readme_shots() {
     simulation(Theme::Light, "simulation");
     home(Theme::Light, "home");
     jobs(Theme::Light, Out::Readme("jobs"));
+    cut_list(Theme::Light, Out::Readme("cut-list"));
     machines(Theme::Light, Out::Readme("machines"));
     materials_list(Theme::Light, "materials-list");
     materials_graph(Theme::Light, "materials-graph");
@@ -3524,9 +3686,11 @@ fn site_shots() {
     for theme in [Theme::Light, Theme::Dark] {
         layout(theme, Out::Site("hero"));
         jobs(theme, Out::Site("jobs"));
+        cut_list(theme, Out::Site("cut-list"));
         roll_card(theme);
         machines(theme, Out::Site("machines"));
         trace(theme, Out::Site("trace"));
+        drawing_size_card(theme);
         weeding(theme, Out::Site("weeding"));
         materials_card(theme);
         for (id, slot) in SAMPLE_CARDS {

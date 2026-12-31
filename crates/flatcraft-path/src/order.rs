@@ -1944,6 +1944,9 @@ impl<'a> Search<'a> {
         }
         let mut touched = Vec::new();
         while let Some(u) = queue.pop_front() {
+            if crate::stop::asked() {
+                return false;
+            }
             queued[u] = false;
             match self.improve_unit(u, &neighbours[u], &mut touched) {
                 None => return false,

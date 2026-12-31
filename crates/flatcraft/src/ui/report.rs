@@ -4,19 +4,21 @@
 //! command with its arguments, the same that agents get over MCP.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_core::colour::{parse_hex, same, to_hex};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::commands::arrange::NO_ROOM;
+use flatcraft_engine::earlier::around::ByObject;
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::placement;
 use flatcraft_engine::report::{self, Issue, Report, Severity};
 use serde_json::{Value, json};
 
 use super::Action;
-use super::groups::card;
+use super::groups::{by_sentence, card};
 use super::prepare::{ObjView, Snapshot};
 use super::theme::Tokens;
 
@@ -33,7 +35,7 @@ pub const DISMISS_HINT: &str = "Hides this report. Nothing in the document chang
 /// design (`object.place_beside`).
 pub const BESIDE: &str = "Place beside the design";
 /// The card of [`BESIDE`].
-pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design. If they stick out past the cutting area, it brings them back inside. Undo puts them back.";
+pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design.\nIf they stick out past the cutting area, it brings them back inside. Undo puts them back.";
 /// The import card's lead when it shows only [`BESIDE`], for several new
 /// objects.
 pub const BESIDE_LEAD: &str =
@@ -51,11 +53,11 @@ pub const BESIDE_LEAD_ONE_ROLL: &str = "It landed on your design. Want it next d
 /// (`object.split_by_colour`).
 pub const SPLIT_BUTTON: &str = "Make one step per colour";
 /// The card of [`SPLIT_BUTTON`].
-pub const SPLIT_BUTTON_CARD: &str = "Puts every colour of your design into its own step, so you load one sheet or pen after the other. A shape under another colour stays whole, like stickers on top of each other. Not now? Split by colour is in the Edit list whenever you want it.";
+pub const SPLIT_BUTTON_CARD: &str = "Puts every colour of your design into its own step, so you load one sheet or pen after the other.\nA shape under another colour stays whole, like stickers on top of each other. Not now? Split by colour is in the Edit list whenever you want it.";
 /// The most colours the offer names; "+5" stands for the others.
 pub const MAX_NAMED: usize = 9;
 /// The card of the "N more below" line.
-pub const MORE_HINT: &str = "More lines are below. Click to scroll down, or scroll the list.";
+pub const MORE_HINT: &str = "More lines are below. A click scrolls down, or scroll the list.";
 
 /// How many lines are not fully visible below the bottom of `view`.
 pub fn hidden_below(rows: &[egui::Rect], view: egui::Rect) -> usize {
@@ -78,6 +80,8 @@ pub struct ColourOffer {
     pub steps: usize,
     /// The objects the import added.
     pub ids: Vec<u64>,
+    /// All of them are pages of files.
+    pub pages: bool,
 }
 
 impl ColourOffer {
@@ -95,6 +99,7 @@ impl ColourOffer {
             colours,
             steps: result["colour_steps"].as_u64()? as usize,
             ids: ids.to_vec(),
+            pages: result["pages"].as_u64() == Some(ids.len() as u64),
         })
     }
 
@@ -141,10 +146,10 @@ impl ColourOffer {
 /// The question of the offer.
 pub fn colours_lead(o: &ColourOffer) -> String {
     let n = o.colours.len();
-    let design = if o.ids.len() > 1 {
-        "These files have"
-    } else {
-        "This design has"
+    let design = match (o.ids.len(), o.pages) {
+        (0 | 1, _) => "This design has",
+        (_, true) => "These pages have",
+        (_, false) => "These files have",
     };
     if o.steps < n {
         format!(
@@ -157,6 +162,7 @@ pub fn colours_lead(o: &ColourOffer) -> String {
 
 /// The hover card of a colour of the offer.
 pub fn colour_card((name, colour, shapes): &(String, Option<[u8; 3]>, usize)) -> String {
+    let name = crate::ui::groups::kept(name);
     let shapes = if *shapes == 1 {
         "1 shape".to_string()
     } else {
@@ -231,6 +237,8 @@ pub struct ImportCard {
     /// [`ImportCard::beside`] is not worked out for the last checks yet
     /// (a new object's shape may still be on the worker).
     beside_stale: bool,
+    /// The earlier cuts it was worked out with.
+    earlier: Option<Arc<ByObject>>,
     /// The job input the checks ran on.
     key: Option<JobInput>,
     /// The checks ran again after the document changed and found parts
@@ -307,6 +315,7 @@ impl ImportCard {
             beside_ids,
             beside_send: Vec::new(),
             beside_stale: false,
+            earlier: None,
             key: None,
             wants_fixes: false,
             offered: colours.is_some(),
@@ -550,6 +559,12 @@ impl ImportCard {
             self.key = Some(input.clone());
             self.beside_stale = true;
         }
+        // Ticked jobs are no part of the design.
+        let earlier = snap.earlier.by_object();
+        if earlier.map(Arc::as_ptr) != self.earlier.as_ref().map(Arc::as_ptr) {
+            self.earlier = earlier.cloned();
+            self.beside_stale = true;
+        }
         if !self.beside_stale {
             return;
         }
@@ -575,7 +590,7 @@ impl ImportCard {
             });
             self.beside_blocked = match &beside {
                 Some((b, area)) if self.beside => b
-                    .shift(*area, flatcraft_core::auto_arrange::DEFAULT_SPACING_MM)
+                    .shift(*area, snap.object_distance_mm)
                     .is_none()
                     .then_some(NO_ROOM),
                 _ => None,
@@ -662,6 +677,19 @@ fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside
         .map(|(outline, _)| *outline)
         .collect();
     moving.extend(follows);
+    let earlier = snap.earlier.by_object();
+    if earlier.is_some() {
+        // A bridge follows the objects it holds: it is not in their way.
+        let held = |b: &flatcraft_core::bridge::Bridge| {
+            !b.hosts.is_empty() && b.hosts.iter().all(|h| moving.contains(&h.0))
+        };
+        let bridges = snap
+            .objects
+            .iter()
+            .filter(|o| o.bridge.as_ref().is_some_and(held));
+        let bridges: Vec<u64> = bridges.map(|o| o.id).collect();
+        moving.extend(bridges);
+    }
     let mut objects = Vec::with_capacity(snap.objects.len());
     for o in &snap.objects {
         let b = o.arrange_bounds();
@@ -674,10 +702,12 @@ fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside
         return Some(None);
     };
     let moving: Vec<ObjectId> = moving.into_iter().map(ObjectId).collect();
-    Some(Some((
-        placement::beside_boxes(&snap.tree, &objects, &moving),
-        area,
-    )))
+    let mut beside = placement::beside_boxes(&snap.tree, &objects, &moving);
+    if let Some(earlier) = earlier {
+        let ids: Vec<ObjectId> = ids.iter().map(|id| ObjectId(*id)).collect();
+        earlier.beside(&mut beside, &ids);
+    }
+    Some(Some((beside, area)))
 }
 
 /// What a fix's button runs: exactly the fix's registry command with its
@@ -746,7 +776,13 @@ fn issue_rows(
                 .circle_filled(dot.center(), 3.5, severity_colour(issue.severity, t));
             ui.vertical(|ui| {
                 let r = ui.add(egui::Label::new(issue.message.as_str()).wrap());
-                card(&r, issue.code.title(), &issue.hint, None, false);
+                card(
+                    &r,
+                    issue.code.title(),
+                    &by_sentence(&issue.hint),
+                    None,
+                    false,
+                );
                 if issue.fixes.is_empty() {
                     ui.add(
                         egui::Label::new(RichText::new(issue.hint.as_str()).color(t.text_dim))
@@ -766,7 +802,7 @@ fn issue_rows(
                             continue;
                         };
                         let r = ui.button(fix.label.as_str());
-                        card(&r, &fix.label, &fix.description, None, false);
+                        card(&r, &fix.label, &by_sentence(&fix.description), None, false);
                         if r.clicked() {
                             actions.push(action);
                             clicked = true;
@@ -837,7 +873,13 @@ fn colour_offer(
             let names = names.join(", ");
             let sign = format!("+{}", others.len());
             let r = colour_name(ui, &sign, &format!("{more}: {names}"), None, t);
-            card(&r, &more, &format!("{names}."), None, false);
+            card(
+                &r,
+                &more,
+                &crate::ui::groups::kept(&format!("{names}.")),
+                None,
+                false,
+            );
         }
     });
     ui.add_space(metrics::SPACE_4);

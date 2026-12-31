@@ -32,9 +32,10 @@ pub fn hint(kind: Kind) -> &'static str {
     }
 }
 
-/// A hover card text with the calculation hint of `kind` after it.
+/// A hover card text with the calculation hint of `kind` at its end. It
+/// waits in the rest, unless all of it is short.
 pub fn with_hint(text: &str, kind: Kind) -> String {
-    format!("{text} {}", hint(kind))
+    super::groups::with_more(text, hint(kind))
 }
 
 /// What a field under the keys says after Enter with a text it cannot read.

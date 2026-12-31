@@ -192,7 +192,9 @@ fn question_card_sets_mirror_and_preview_flips() {
     ] {
         let at = h.get_by_role_and_label(Role::Button, label).rect().center();
         h.hover_at(at);
-        wait(&mut h, label, |h| shows(h, card));
+        wait(&mut h, label, |h| {
+            shows(h, &flatcraft::ui::groups::full(card))
+        });
     }
     let undo = undo_len(&s);
     h.get_by_role_and_label(Role::Button, cut_bar::MIRROR_USUAL)
@@ -277,7 +279,9 @@ fn cut_bar_mirror_group_has_three_choices() {
     ] {
         let at = bar_button(&h, name);
         h.hover_at(at);
-        wait(&mut h, name, |h| shows(h, card));
+        wait(&mut h, name, |h| {
+            shows(h, &flatcraft::ui::groups::full(card))
+        });
     }
     // A click answers, one pressed at a time.
     click_bar(&mut h, cut_bar::MIRROR_EACH_GROUP);
@@ -386,7 +390,7 @@ fn an_export_machine_says_its_file_is_not_flipped() {
         .center();
     h.hover_at(at);
     wait(&mut h, "the export card", |h| {
-        shows(h, cut_bar::MIRROR_EXPORT_CARD)
+        shows(h, &flatcraft::ui::groups::full(cut_bar::MIRROR_EXPORT_CARD))
     });
 }
 

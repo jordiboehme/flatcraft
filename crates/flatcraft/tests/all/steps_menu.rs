@@ -288,7 +288,7 @@ fn step_rows_list_the_other_steps_with_cards() {
     r.h.hover_at(at);
     r.h.run_plan();
     r.h.run_plan();
-    r.h.get_by_label(cm::NEW_STEP_MOVE_CARD);
+    r.h.get_by_label(&flatcraft::ui::groups::full(cm::NEW_STEP_MOVE_CARD));
 }
 
 #[test]

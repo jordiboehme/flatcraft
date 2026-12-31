@@ -174,6 +174,18 @@ impl flatcraft_engine::jobs::TransportFactory for Hold {
     }
 }
 
+/// The preset of `machine` in the config dir `dir`, as the app reads it
+/// before a job runs again.
+pub fn preset_now(
+    dir: &std::path::Path,
+    machine: &MachineId,
+) -> Option<flatcraft_device::PlotterProfile> {
+    let machines = Machines::read(dir).ok()?;
+    let preset = &machines.get(machine)?.profile_id;
+    let profiles = flatcraft_device::ProfileStore::load(&dir.join("profiles")).ok()?;
+    profiles.plotter(preset).ok()
+}
+
 /// Lets the held steps go when a test ends, so no worker outlives it.
 pub struct LetGo(pub Hold);
 

@@ -216,7 +216,8 @@ impl Snapshot {
         let mut jobs = s.jobs.jobs();
         jobs.drain(..jobs.len().saturating_sub(JOBS_KEPT));
         let design = opts.include_design.then(|| {
-            flatcraft_core::project::to_archive(d, None)
+            let d = crate::handwriting::hands::unnamed(d, s.handwriter.built_in_name());
+            flatcraft_core::project::to_archive(&d, None)
                 .and_then(|a| a.to_bytes())
                 .map_err(|e| e.to_string())
         });

@@ -171,6 +171,24 @@ fn has_own(o: &Object) -> bool {
     o.text.is_none() && o.handwriting.is_none() && !o.line_styles.is_empty()
 }
 
+/// True when some line of `o` is not cut solid: the job then draws such a line
+/// whole, slivers too, so the boxes and outlines count all of it.
+pub fn has_any(o: &Object) -> bool {
+    !o.line_style.is_cut() || has_own(o)
+}
+
+/// What the boxes and outlines read of `o`, with its styles: a cheap copy to
+/// place elsewhere.
+pub(crate) fn shape_of(o: &Object) -> Object {
+    let mut shape = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
+    shape.frame = o.frame;
+    shape.line_style = o.line_style.clone();
+    if has_own(o) {
+        shape.line_styles = o.line_styles.clone();
+    }
+    shape
+}
+
 /// The style of every base ring of `o` (index `index`).
 fn styles_of(o: &Object, index: &ShapeIndex) -> Vec<LineStyle> {
     let own = has_own(o);

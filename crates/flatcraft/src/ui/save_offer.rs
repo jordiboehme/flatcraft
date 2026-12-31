@@ -32,11 +32,11 @@ pub const TICK_KNIFE: &str = "Save the project before the job starts";
 /// The tick box of a design without a file, at a send to a file machine.
 pub const TICK_FILE: &str = "Save the project before sending";
 /// The hover card of the tick box.
-pub const TICK_CARD: &str = "Saves the design as a FlatCraft project before the job starts, so the journal can open it again when you want to make this once more. Untick it to send without saving. A save point before the boss fight.";
+pub const TICK_CARD: &str = "Saves the design as a FlatCraft project before the job starts, so the journal can open it again.\nGood when you want to make this once more. Untick it to send without saving. A save point before the boss fight.";
 /// The name field.
 pub const NAME: &str = "File name";
 /// The hover card of the name field.
-pub const NAME_CARD: &str = "The name of the project file. FlatCraft adds .flatcraft at the end. If the folder already has a file with this name, FlatCraft adds 2, 3 and so on, so it never writes over a file.";
+pub const NAME_CARD: &str = "The name of the project file. FlatCraft adds .flatcraft at the end, and it never writes over a file.\nIf the folder already has a file with this name, FlatCraft adds 2, 3 and so on.";
 /// The folder line.
 pub const FOLDER: &str = "Folder";
 /// The folder line before a folder was picked.
@@ -52,7 +52,7 @@ pub const PICKER_TITLE: &str = "Pick a folder for the project";
 /// The heading of a design with unsaved changes.
 pub const CHANGES: &str = "This design has unsaved changes";
 /// The hover card of [`CHANGES`].
-pub const CHANGES_CARD: &str = "You changed the design since you last saved it, so the file on disk does not match what you are about to send. Pick what happens to the file before the job starts.";
+pub const CHANGES_CARD: &str = "You changed the design since you last saved it. Pick what happens to the file before the job starts.\nThe file on disk does not match what you are about to send.";
 /// The first choice: over the design's own file.
 pub const SAVE_CHANGES: &str = "Save the changes";
 /// The hover card of [`SAVE_CHANGES`].
@@ -60,11 +60,11 @@ pub const SAVE_CHANGES_CARD: &str = "Writes your changes into the design's file 
 /// The second choice: a new file.
 pub const SAVE_COPY: &str = "Save as a new file, keep the old one";
 /// The hover card of [`SAVE_COPY`].
-pub const SAVE_COPY_CARD: &str = "Writes your changes into a new file and leaves the old file as it was. From now on you work in the new file, and the journal points to it.";
+pub const SAVE_COPY_CARD: &str = "Writes your changes into a new file and leaves the old file as it was.\nFrom now on you work in the new file, and the journal points to it.";
 /// The third choice: no save.
 pub const DONT_SAVE: &str = "Don't save";
 /// The hover card of [`DONT_SAVE`].
-pub const DONT_SAVE_CARD: &str = "Starts the job and leaves the file as it is. The journal still points to the file, but it notes that the file may differ from what was sent.";
+pub const DONT_SAVE_CARD: &str = "Starts the job and leaves the file as it is.\nThe journal still points to the file, but it notes that the file may differ from what was sent.";
 /// The heading of the note for a design that changed after Send.
 pub const CHANGED_HEADING: &str = "The design changed after Send";
 /// The note for a design that changed after Send.
@@ -128,7 +128,7 @@ pub fn folder_name(folder: &Path) -> String {
 pub fn saves_into(folder: &Path) -> String {
     format!(
         "Saves into {}. {PICK_FOLDER} to change it.",
-        folder.display()
+        crate::ui::groups::kept(&folder.display().to_string())
     )
 }
 
@@ -467,9 +467,21 @@ pub fn changed_note(ui: &mut Ui, t: &Tokens) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
         let r = hover_label(ui, RichText::new(CHANGED_HEADING).color(t.text).strong());
-        card(&r, CHANGED_HEADING, CHANGED_TEXT, None, false);
+        card(
+            &r,
+            CHANGED_HEADING,
+            &super::groups::by_sentence(CHANGED_TEXT),
+            None,
+            false,
+        );
         let r = hover_label(ui, RichText::new(CHANGED_TEXT).color(t.text_dim));
-        card(&r, CHANGED_HEADING, CHANGED_TEXT, None, false);
+        card(
+            &r,
+            CHANGED_HEADING,
+            &super::groups::by_sentence(CHANGED_TEXT),
+            None,
+            false,
+        );
     });
 }
 

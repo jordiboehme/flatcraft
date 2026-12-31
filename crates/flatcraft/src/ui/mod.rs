@@ -7,6 +7,7 @@ pub mod arrange;
 pub mod attention;
 pub mod auto_group;
 pub mod autosave;
+pub mod blade_question;
 pub mod bridge_preview;
 pub mod bridge_tool;
 pub mod calc;
@@ -23,16 +24,20 @@ pub mod cutview;
 pub mod debug;
 pub mod devices;
 pub mod dialog;
+pub mod earlier;
 pub mod export_dialog;
 pub(crate) mod file_looks;
 pub mod files;
+pub mod fit;
 pub mod fonts;
 pub mod frame;
+pub mod group_saving;
 pub mod groups;
 pub mod handwriting;
 pub mod help;
 pub mod home;
 pub mod icons;
+pub mod import_ask;
 pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
@@ -55,6 +60,7 @@ pub mod materials_window;
 pub mod menu;
 pub mod menu_model;
 pub mod metrics;
+pub mod number_box;
 pub mod objects;
 pub mod offset_card;
 pub mod offset_preview;
@@ -63,6 +69,7 @@ pub mod panel;
 pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
+pub mod put_on_list;
 pub mod rails;
 pub mod rated_step;
 pub mod recall;
@@ -77,6 +84,7 @@ pub mod sends;
 pub mod settings;
 pub mod settings_handwriting;
 pub mod settings_window;
+pub mod shape_preview;
 pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
@@ -232,13 +240,13 @@ pub const AGENT_GONE: &str = "The agent disconnected. The window stays open and 
 pub fn agent_card(status: &str) -> &'static str {
     match status {
         AGENT_CONNECTED => {
-            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
+            "An AI agent is working in this window. It cannot start a plotter on its own unless you allow it in Settings.\nIt is connected through MCP (the Model Context Protocol, how agents use apps) and did something in the last minute."
         }
         AGENT_DISCONNECTED => {
-            "The agent's connection closed, so it cannot do anything here any more. The window is yours: keep working, save, and close it when you are done. Start the agent again to connect a new one."
+            "The agent's connection closed, so it cannot do anything here any more. Keep working, save, and close the window when you are done.\nStart the agent again to connect a new one."
         }
         _ => {
-            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
+            "An AI agent is connected, but idle right now. It cannot start a plotter on its own unless you allow it in Settings.\nIt uses MCP (the Model Context Protocol, how agents use apps), and it did nothing in the last minute."
         }
     }
 }
@@ -353,12 +361,16 @@ pub struct UiState {
     pub show_settings: bool,
     pub profiles: profiles_window::ProfilesState,
     pub settings: settings_window::SettingsState,
+    /// The samples of the hands, for every list of them.
+    pub hand_samples: settings_handwriting::Samples,
     pub prepare: prepare::PrepareState,
     /// The number of each untitled document's name, by stable document id,
     /// so "Untitled 3" keeps its name when "Untitled 2" closes.
     pub untitled: BTreeMap<u64, usize>,
     /// The open Trace dialog.
     pub trace: Option<import_dialog::TraceDialog>,
+    /// What an import asks before it begins.
+    pub import_ask: import_ask::ImportAsks,
     pub cut: cut::CutState,
     pub debug: debug::DebugState,
     /// The open unsaved-changes dialog.
@@ -406,6 +418,8 @@ pub struct UiState {
     pub jobs: jobs::JobsState,
     /// The Journal: its table, its filters and its details.
     pub journal: journal::JournalState,
+    /// "Place next to earlier cuts": its picker and what it has read.
+    pub earlier: earlier::EarlierUi,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
     /// The Materials workspace.
@@ -501,10 +515,13 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
-    /// Write by hand what the Handwriting section asks for, on the worker.
+    /// What the box under Material asks for ([`earlier::rows`]).
+    Earlier(earlier::Ask),
+    /// Write by hand what the Handwriting section asks for, on the worker and
+    /// as one undo step.
     WriteByHand {
         doc_id: u64,
-        ask: flatcraft_engine::handwriting::Ask,
+        asks: Vec<flatcraft_engine::handwriting::Ask>,
     },
     /// Stop the handwriting the window writes.
     StopWriting,
@@ -523,6 +540,12 @@ pub enum Action {
     KeepForPen {
         doc_id: u64,
         step: u32,
+    },
+    /// What the person answered to "Which blade is in your ...?"
+    /// ([`blade_question::Answer`]).
+    Blade {
+        machine: flatcraft_engine::machines::MachineId,
+        answer: blade_question::Answer,
     },
     /// "Add step" in the Objects panel: `steps.add` after the step `after`,
     /// then `steps.show` makes the new step active, so new objects go
@@ -712,6 +735,11 @@ pub enum Action {
     /// Open this plotter in Machines, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
+    /// Go to Machines with this blade of this machine open at its offset.
+    ShowBlade {
+        machine: flatcraft_engine::machines::MachineId,
+        tool: String,
+    },
     /// Send this document's job (`job.send`, as the person) to the
     /// plotter `plotter_id`, the one the button or the menu item named.
     /// When the document's plotter is another one by then (an agent
@@ -734,6 +762,12 @@ pub enum Action {
     SaveFile {
         doc_id: u64,
         plotter_id: Option<String>,
+    },
+    /// "Put on the cut list": a copy of this document as it is now, or of
+    /// `only` these objects, goes on the cut list. Sends nothing.
+    PutOnCutList {
+        doc_id: u64,
+        only: Option<Vec<u64>>,
     },
     /// "Use those": puts the values of the last good cut (`params`, a
     /// `steps.apply`) back on the document `doc_id` as one undo step, and
@@ -890,9 +924,11 @@ pub enum Action {
     ShowAbout,
     /// Open the Shortcuts page of Settings.
     ShowShortcuts,
+    /// Open Settings on the page Handwriting, to add a hand.
+    ShowHands,
     /// Open a link in the browser.
     OpenUrl(String),
-    /// Pick a file for the Handwriting page of Settings.
+    /// Pick files for the Handwriting page of Settings.
     PickHandwritingModel,
     /// A macOS menu item that needs the snapshot or the keyboard focus.
     Menu(menu_model::Cmd),
@@ -962,6 +998,8 @@ pub struct FlatCraftApp {
     pub revealer: Box<dyn files::Revealer>,
     /// `Preferences.hidden_tips` as this window last followed it.
     tips_seen: std::collections::BTreeSet<String>,
+    /// The distance between objects of the settings that the cards follow.
+    distance_seen: f64,
     /// The notice about the machines file, if one was shown.
     machines_notice: Option<machines_notice::Shown>,
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
@@ -985,6 +1023,8 @@ pub struct FlatCraftApp {
     /// The save of a design before its job starts or its send is queued
     /// (the save offer), on a worker of its own, one at a time.
     pub saver: save_offer::Saver,
+    /// Why something cannot go on the cut list, for the menus.
+    pub(crate) list_check: std::sync::Arc<put_on_list::ListCheck>,
     /// "Save as file...": the job being made and written.
     pub file_save: save_file::FileSave,
     /// The sends the job runner still prepares, waiting for their reply.
@@ -1074,7 +1114,18 @@ impl FlatCraftApp {
     /// lets go of the data of jobs Recent does not show any more
     /// ([`sweep_recent_jobs`]) and of handwriting models nobody uses.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
+        let (
+            theme,
+            rotate_each,
+            colours,
+            snapping,
+            cards,
+            panels,
+            sections,
+            tips,
+            seen,
+            distance_seen,
+        ) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
@@ -1086,10 +1137,11 @@ impl FlatCraftApp {
                 s.prefs.panel_sections.clone(),
                 s.prefs.hidden_tips.clone(),
                 s.last_simulator_send().map_or(0, |n| n.count),
+                s.prefs.object_distance(),
             )
         };
         sweep_recent_jobs(config_dir.clone());
-        settings_handwriting::sweep(config_dir.clone(), Vec::new());
+        settings_handwriting::sweep(config_dir.clone());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips.clone());
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -1108,10 +1160,12 @@ impl FlatCraftApp {
         Self {
             sysclip: sysclip::ClipWorker::new(Box::new(sysclip::NoClipboard), ctx.clone())
                 .with_token(clip_token()),
+            list_check: std::sync::Arc::new(put_on_list::ListCheck::new(session.clone())),
             session,
             config_dir,
             ui,
             tips_seen: tips,
+            distance_seen,
             machines_notice: None,
             tokens,
             follows_system: theme == Theme::System,
@@ -1313,7 +1367,7 @@ impl FlatCraftApp {
             self.apply(ctx, vec![Action::Quit]);
         }
         let ask = !self.ui.closing
-            && (self.long.busy()
+            && (self.at_work().is_some()
                 || self.unfinished_jobs() > 0
                 || !self.dirty_docs().is_empty()
                 || !self.docs_with_words(&[]).is_empty()
@@ -1330,6 +1384,19 @@ impl FlatCraftApp {
     pub fn pump_awake(&mut self) {
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         self.awake.set(runner.knife_at_work());
+    }
+
+    /// What still runs or waits, apart from jobs, and is lost when FlatCraft
+    /// quits now: a long command, files that are looked at for an import, a
+    /// handwriting that is added, or an OK of Arrange once by shape.
+    fn at_work(&self) -> Option<String> {
+        if self.long.busy() {
+            return Some(self.long.note().unwrap_or_else(|| "Working...".into()));
+        }
+        let shapes = &self.ui.prepare.shape_preview;
+        (self.ui.import_ask.looks_into())
+            .or_else(|| self.ui.settings.handwriting.checks())
+            .or_else(|| (shapes.ok_waits()).then(|| shape_preview::ARRANGING.into()))
     }
 
     /// How many jobs are not finished (preparing, queued, waiting,
@@ -1472,6 +1539,15 @@ impl FlatCraftApp {
                         doc_id: snap.doc_id,
                         plotter_id: Some(snap.job.plotter_id.clone()),
                     };
+                    self.apply_one(ctx, a);
+                }
+            }
+            Cmd::PutOnCutList => {
+                if text {
+                    return;
+                }
+                let snap = prepare::snapshot(self, ctx);
+                if let Some(a) = put_on_list::of_menu(self.ui.workspace, &snap) {
                     self.apply_one(ctx, a);
                 }
             }
@@ -2540,6 +2616,8 @@ impl FlatCraftApp {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
+                // Told with the ticks that come back (`end_joined_jobs`).
+                Err(_) if self.ui.jobs.together.made_here(pending.id) => {}
                 Err(e) => self.toast(Toast::error(person_text(&e))),
             }
         }
@@ -2549,6 +2627,7 @@ impl FlatCraftApp {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
+                Err(_) if self.ui.jobs.together.made_here(pending.id) => {}
                 Err(e) => {
                     let text = self.failed_text(&runner, pending.id, &e);
                     self.toast(Toast::error(text));
@@ -2650,7 +2729,14 @@ impl FlatCraftApp {
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         // Also job.send and the job controls: the runner never runs under
         // the session lock.
-        if flatcraft_engine::unlocked::may_run_unlocked(command) {
+        if command == "arrange.auto" {
+            self.ui.prepare.shape_preview.take_back(doc_id);
+        }
+        let by_shape = command == "arrange.auto" && params["fit"] == "shapes";
+        if by_shape && self.long.has(command) {
+            return None;
+        }
+        if by_shape || flatcraft_engine::unlocked::may_run_unlocked(command) {
             // A second click on a split that runs: its design is gone when
             // the first one is done.
             if command == "object.split_by_colour" && self.long.has(command) {
@@ -2761,7 +2847,9 @@ impl FlatCraftApp {
             sysclip::Read::Files(_) if lock(&self.session).doc().id() != req.doc_id => {
                 self.toast(Toast::warning(OTHER_DOC_ACTIVE));
             }
-            sysclip::Read::Files(files) => self.import_files(None, files),
+            sysclip::Read::Files(files) => {
+                self.import_into(import_ask::Target::Dropped(req.doc_id), files);
+            }
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
@@ -2808,6 +2896,64 @@ impl FlatCraftApp {
         }
     }
 
+    /// Takes what Arrange once by shape worked out, starts what waits, and
+    /// stores it once OK is taken. Every frame calls it.
+    fn pump_shapes(&mut self, ctx: &egui::Context) {
+        let p = &mut self.ui.prepare;
+        if (p.panel.as_ref()).is_none_or(|p| p.kind != arrange::PanelKind::ArrangeOnce) {
+            if p.shape_preview.stop() {
+                self.toast(Toast::info(shape_preview::DROPPED));
+            }
+            return;
+        }
+        p.shape_preview.poll(ctx, &self.session);
+        let Some((ask, made, remember)) = p.shape_preview.taken() else {
+            return;
+        };
+        match made.and_then(|made| made.store(&self.session)) {
+            Ok(Some(reply)) => {
+                p.panel = None;
+                self.remember_packed(ask.doc_id, &ask.params, &reply);
+                let p = &mut self.ui.prepare;
+                p.panel_last.extend(remember.clone());
+                self.apply_one(ctx, Action::RememberCards(remember));
+                let active = lock(&self.session).doc().id();
+                if ask.doc_id == active {
+                    self.after_command("arrange.auto", &reply);
+                } else {
+                    // Another tab was picked in another workspace.
+                    self.landed_elsewhere("arrange.auto", ask.doc_id, &reply);
+                }
+            }
+            // Something changed since: once more, for the same OK.
+            Ok(None) => {
+                p.shape_preview.want(ask);
+                p.shape_preview.take(remember);
+                p.shape_preview.poll(ctx, &self.session);
+            }
+            Err(e) if e == flatcraft_engine::unlocked::closed("arrange.auto") => {
+                p.panel = None;
+                self.toast(Toast::warning(person_text(&e)));
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// Keeps what Arrange once with `params` packed by shape in `doc_id`.
+    fn remember_packed(&mut self, doc_id: u64, params: &Value, reply: &Value) {
+        let packed = {
+            let s = lock(&self.session);
+            let doc = s.doc_index(doc_id).map(|i| &s.docs[i].document);
+            doc.ok()
+                .and_then(|doc| shape_preview::Packed::of(doc, params, reply))
+        };
+        let all = &mut self.ui.prepare.packed_by_shape;
+        match packed {
+            Some(packed) => all.insert(doc_id, packed),
+            None => all.remove(&doc_id),
+        };
+    }
+
     /// Queues a long command and runs what is ready (see [`long`]).
     fn run_long(&mut self, job: long::LongJob) {
         self.long.push(job);
@@ -2818,8 +2964,15 @@ impl FlatCraftApp {
     /// Every frame calls it.
     pub fn pump_long(&mut self) {
         let deadline = self.frame_deadline();
-        while let Some((job, result)) = self.long.poll(&self.session, deadline) {
+        while let Some((mut job, result)) = self.long.poll(&self.session, deadline) {
+            let rest = job.take_rest(&result);
             self.finish_long(job, result);
+            if !rest.is_empty() {
+                // It was dropped before all that waits by now was asked for.
+                self.long.hold();
+                self.drop_rest(rest);
+                self.long.release();
+            }
         }
     }
 
@@ -2838,6 +2991,26 @@ impl FlatCraftApp {
                 other => self.toast(Toast::error(person_text(other))),
             }
             return;
+        }
+        // A file changed since the window asked about it.
+        if let (
+            long::Then::ImportToPrepare {
+                again: Some(again), ..
+            },
+            Err(e),
+        ) = (&job.then, &result)
+            && *e == flatcraft_engine::unlocked::files_changed()
+        {
+            self.ask_again(again.clone());
+            return;
+        }
+        // The files that could not even be looked at are said also when the
+        // others do not come in.
+        if let (long::Then::ImportToPrepare { failed, .. }, Err(_)) = (&job.then, &result)
+            && let Some(toast) =
+                import_ask::said::failed_notice(&import_ask::with_failed(json!({}), failed))
+        {
+            self.toast(toast);
         }
         let v = match result {
             Err(e) if e == flatcraft_engine::unlocked::not_active() => {
@@ -2868,6 +3041,27 @@ impl FlatCraftApp {
                 self.toast(Toast::error(jobs::again::FILE_GONE));
                 return;
             }
+            // The drawing named its unit as it was looked at: ask now. The
+            // sentence is for agents.
+            Err(CommandError::UnitMissing { .. }) if let Some(path) = job.work.imports() => {
+                let target = match (&job.work, &job.then) {
+                    (
+                        long::Work::Command {
+                            doc_id: Some(id), ..
+                        },
+                        long::Then::Command { .. },
+                    ) => import_ask::Target::Doc(*id),
+                    (
+                        long::Work::Command {
+                            doc_id: Some(id), ..
+                        },
+                        _,
+                    ) => import_ask::Target::Dropped(*id),
+                    _ => self.drop_target(),
+                };
+                self.import_into(target, vec![path.to_path_buf()]);
+                return;
+            }
             // A file that cannot be imported: plain words with only its
             // name. The path is in the notice's card.
             Err(e) if let Some(path) = job.work.imports() => {
@@ -2889,23 +3083,59 @@ impl FlatCraftApp {
         // is not the active one when the person switched tabs meanwhile.
         let active = lock(&self.session).doc().id();
         let landed = v["doc_id"].as_u64();
+        if let long::Work::Command {
+            doc_id: Some(doc_id),
+            command: "arrange.auto",
+            params,
+        } = &job.work
+        {
+            self.remember_packed(*doc_id, params, &v);
+        }
         match job.then {
             long::Then::Command { doc_id } => match landed.or(doc_id) {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare => {
-                let mut v = v;
+            long::Then::ImportToPrepare {
+                failed,
+                from,
+                again,
+            } => {
+                // Closed since the files landed: there is nothing to arrange
+                // and nothing to say about it.
+                if landed.is_some_and(|d| self.is_closed(d)) {
+                    return;
+                }
+                let mut v = match failed.as_slice() {
+                    [] => v,
+                    failed => import_ask::with_failed(v, failed),
+                };
+                let not_checked = import_ask::said::take_not_checked(&mut v);
+                let unasked = import_ask::take_unasked(&mut v);
                 if let Some(d) = landed {
                     self.arrange_imported(d, &mut v);
                 }
                 match landed {
+                    _ if !unasked.is_empty() && import_ask::says_nothing(&v) => {}
                     Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                     _ => {
                         self.after_command(command, &v);
-                        self.ui.workspace = Workspace::Layout;
+                        // A long import: whoever went on meanwhile stays.
+                        if self.ui.workspace == from {
+                            self.ui.workspace = Workspace::Layout;
+                        }
                     }
                 }
+                if not_checked {
+                    self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_CHECKED));
+                }
+                // A project made for this import stays known as that, so
+                // Cancel does not leave it behind empty.
+                let target = match again.map(|a| a.target) {
+                    Some(made @ import_ask::Target::FromHome { .. }) => made,
+                    _ => import_ask::Target::Dropped(landed.unwrap_or(active)),
+                };
+                self.import_into(target, unasked);
             }
             long::Then::Export(path) => self.exported(&path, &v),
             long::Then::DebugReport(path) => self.debug_report_saved(&path, &v),
@@ -2942,7 +3172,14 @@ impl FlatCraftApp {
     /// The reply `v` then reports the new places, and says at which revision
     /// under `arranged` when something moved. Fewer than two files are a
     /// single import and stay.
+    /// Pages come arranged already, in one step with their import.
     fn arrange_imported(&mut self, doc_id: u64, v: &mut Value) {
+        if let Some(moved) = v["own_places"].as_array().map(|m| !m.is_empty()) {
+            if moved {
+                v["arranged"] = v["revision"].clone();
+            }
+            return;
+        }
         let Some(ids) = v["imported"].as_array().filter(|ids| ids.len() > 1) else {
             return;
         };
@@ -2994,6 +3231,10 @@ impl FlatCraftApp {
             self.toast(toast);
             return;
         }
+        // Closed since: the notice would name a project that is not there.
+        if self.is_closed(doc_id) {
+            return;
+        }
         if command == "object.split_by_colour" {
             self.split_done(doc_id, v, Some(&name));
             return;
@@ -3005,20 +3246,12 @@ impl FlatCraftApp {
                 format!("{n} {many}")
             }
         };
-        let failed: Vec<String> = v["failed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f["path"].as_str())
-            .map(|path| display_name(Path::new(path)))
-            .collect();
+        let failed = import_ask::said::failed_names(v);
         let warnings = v["warnings"].as_array().map_or(0, Vec::len);
         let mut text = match command {
             "object.import" | "object.import_svg" => match v["imported"].as_array() {
-                Some(ids) => format!(
-                    "Imported {} into {name}.",
-                    count(ids.len(), "file", "files")
-                ),
+                Some(ids) if ids.is_empty() => format!("Nothing was imported into {name}."),
+                Some(_) => format!("Imported {} into {name}.", import_ask::said::came(v)),
                 None => format!("Imported into {name}."),
             },
             "object.paste_data" => format!("Pasted into {name}."),
@@ -3030,17 +3263,18 @@ impl FlatCraftApp {
         if !failed.is_empty() {
             text.push_str(&format!(
                 " {} could not be imported: {}.",
-                count(failed.len(), "file", "files"),
+                import_ask::said::failed_amount(v),
                 failed.join(", ")
             ));
         }
-        if warnings > 0 {
+        if let Some(left_out) = import_ask::said::left_out(v) {
+            text.push_str(&format!(" {}", left_out.replace('\n', " ")));
+        } else if warnings > 0 {
             text.push_str(&format!(" {}.", count(warnings, "warning", "warnings")));
         }
         // The card waits for its tab.
         let title = match v["imported"].as_array() {
-            Some(ids) if ids.len() == 1 => Some("Imported 1 file".to_string()),
-            Some(ids) => Some(format!("Imported {} files", ids.len())),
+            Some(_) => Some(format!("Imported {}", import_ask::said::came(v))),
             None if command == "object.import" || command == "object.import_svg" => {
                 let id = v["id"].as_u64();
                 let s = lock(&self.session);
@@ -3083,13 +3317,15 @@ impl FlatCraftApp {
         let later = "The report shows when you open its tab.";
         self.toast(match v["arranged"].as_u64() {
             Some(revision) => toast
-                .with_detail(format!("{later} {}", toasts::OWN_PLACES_ASK))
+                .with_detail(format!("{later} {}", import_ask::said::kinds(v).ask()))
                 .with_action(toasts::ToastAction::OwnPlaces {
                     doc_id,
                     revision,
                     after: Some(later.into()),
                     asked: None,
                     split: None,
+                    back: own_places(v),
+                    came: import_ask::said::kinds(v),
                 }),
             None => toast.with_detail(later),
         });
@@ -3131,6 +3367,10 @@ impl FlatCraftApp {
             }
             _ => None,
         };
+        let input = input.map(|input| flatcraft_engine::job::JobInput {
+            earlier: snap.earlier.found().map(|f| (*f).clone()),
+            ..input
+        });
         self.ui.prepare.object_hints.ask(ctx, snap, input);
     }
 
@@ -3349,44 +3589,32 @@ impl FlatCraftApp {
         match command {
             // The text the person started typing exists now.
             "object.text" => text_edit::made(p, doc_id, result),
+            flatcraft_engine::earlier::around::PLACE => self.placed_next(doc_id, result),
             "object.import" if result.get("imported").is_some() => {
                 // Several files: their report, and one toast that names
                 // the files that could not be imported.
-                let n = result["imported"].as_array().map_or(0, Vec::len);
-                let title = if n == 1 {
-                    "Imported 1 file".to_string()
-                } else {
-                    format!("Imported {n} files")
-                };
+                let title = format!("Imported {}", import_ask::said::came(result));
                 p.report = report::ImportCard::from_result(doc_id, title, result);
-                let failed: Vec<String> = result["failed"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|f| f["path"].as_str())
-                    .map(|path| display_name(Path::new(path)))
-                    .collect();
-                let failure = result["failed"].get(0).map(|first| {
-                    let path = Path::new(first["path"].as_str().unwrap_or_default());
-                    let one = unreadable(path, first["reason"].as_str().unwrap_or_default());
-                    match (failed.len(), one.detail.clone()) {
-                        (2.., Some(why)) => {
-                            Toast::error(format!("Could not import {}.", failed.join(", ")))
-                                .with_detail(format!("The first one says: {why}"))
-                        }
-                        _ => one.with_reveal(path.to_path_buf()),
-                    }
-                });
+                let failure = import_ask::said::failed_notice(result);
                 // One notice: the files that moved, and those that failed.
                 match result["arranged"].as_u64() {
                     Some(revision) => {
-                        self.toast(arranged_notice(doc_id, revision, n, failure));
+                        self.toast(arranged_notice(doc_id, revision, result, failure));
                     }
                     None => {
                         if let Some(failure) = failure {
                             self.toast(failure);
                         }
                     }
+                }
+                // Pages with nothing on them. When they were all, nothing
+                // else says that the import is over.
+                if let Some(left_out) = import_ask::said::left_out(result) {
+                    let nothing = result["imported"].as_array().is_some_and(Vec::is_empty);
+                    self.toast(match nothing {
+                        true => Toast::warning("Nothing was imported.").with_detail(left_out),
+                        false => Toast::warning(left_out),
+                    });
                 }
             }
             "object.import" => {
@@ -3890,6 +4118,7 @@ impl FlatCraftApp {
             } => {
                 self.run_on(doc_id, command, params);
             }
+            Action::Earlier(ask) => self.earlier_ask(ctx, ask),
             Action::AddStep { doc_id, after } => {
                 let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
                 if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
@@ -3945,7 +4174,7 @@ impl FlatCraftApp {
                 // left first, also when the dialog is cancelled.
                 inside::leave(&mut self.ui.prepare);
                 let files = self.pick_imports();
-                self.import_picked(doc_id, files);
+                self.import_into(import_ask::Target::Doc(doc_id), files);
             }
             Action::GoInside {
                 doc_id,
@@ -3998,13 +4227,26 @@ impl FlatCraftApp {
             Action::Dropped(paths) => {
                 // Files next to each other in the drop are imported as one
                 // command (one undo step); a project in between opens and
-                // the files after it go into the document active then.
+                // the files after it go into that one. The others go into
+                // the document active now, whatever is active later.
+                // Files that have to be asked about first hold back what
+                // comes behind them, so the order stays.
                 let mut files: Vec<PathBuf> = Vec::new();
-                for path in paths {
+                let mut paths = paths.into_iter();
+                while let Some(path) = paths.next() {
                     match import_dialog::drop_kind(&path) {
-                        import_dialog::DropKind::Project => {
-                            self.import_files(None, std::mem::take(&mut files));
+                        import_dialog::DropKind::Project if files.is_empty() => {
                             self.apply_one(ctx, Action::Open(path));
+                        }
+                        import_dialog::DropKind::Project => {
+                            let rest = std::iter::once(path).chain(paths).collect();
+                            self.request_import(import_ask::Request {
+                                files,
+                                target: self.drop_target(),
+                                rest,
+                                picks: Vec::new(),
+                            });
+                            return;
                         }
                         import_dialog::DropKind::Import => files.push(path),
                         import_dialog::DropKind::Unsupported => {
@@ -4012,7 +4254,7 @@ impl FlatCraftApp {
                         }
                     }
                 }
-                self.import_files(None, files);
+                self.import_into(self.drop_target(), files);
             }
             Action::Reconnect { doc_id, id } => {
                 use flatcraft_engine::commands::sources::{FileKind, source_kind};
@@ -4032,7 +4274,8 @@ impl FlatCraftApp {
                 let name = match kind {
                     FileKind::Raster => "Image",
                     FileKind::Svg => "SVG",
-                    FileKind::Pdf => "PDF",
+                    FileKind::Pdf => "PDF or Illustrator",
+                    FileKind::Dxf => "DXF",
                 };
                 let filters = import_dialog::import_filters(name, Some(kind));
                 let req = files::FileRequest {
@@ -4222,10 +4465,10 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
-            Action::WriteByHand { doc_id, ask } => {
+            Action::WriteByHand { doc_id, asks } => {
                 let session = self.session.clone();
                 let st = &mut self.ui.prepare.handwriting;
-                st.write(ctx, &session, doc_id, ask);
+                st.write(ctx, &session, doc_id, asks);
             }
             Action::StopWriting => self.ui.prepare.handwriting.worker.stop(),
             Action::StopAgentWriting => {
@@ -4239,6 +4482,9 @@ impl FlatCraftApp {
             // Undo with a bridge line in progress drops its last point
             // and undoes no command.
             Action::Undo(doc_id) if bridge_tool::undo_point(&mut self.ui.prepare, doc_id) => {}
+            // An OK of Arrange once that waits is the last step: only that is
+            // taken back.
+            Action::Undo(doc_id) if self.ui.prepare.shape_preview.take_back(doc_id) => {}
             Action::Undo(doc_id) => {
                 // An empty stack is no error (the shortcut is always there;
                 // the macOS menu item dims).
@@ -4254,6 +4500,7 @@ impl FlatCraftApp {
                 }
             }
             Action::Redo(doc_id) => {
+                self.ui.prepare.shape_preview.take_back(doc_id);
                 // Like Undo: an empty stack is a note, not an error.
                 let nothing = {
                     let s = lock(&self.session);
@@ -4269,6 +4516,7 @@ impl FlatCraftApp {
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
             Action::EditPlotter(id) => self.show_preset(id),
+            Action::ShowBlade { machine, tool } => self.show_blade(&machine, tool),
             Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
                     self.run_on(doc_id, "tools.test_patterns", json!({}));
@@ -4307,6 +4555,10 @@ impl FlatCraftApp {
             }
             Action::SaveFile { doc_id, plotter_id } => {
                 self.save_as_file(ctx, doc_id, plotter_id);
+            }
+            Action::PutOnCutList { doc_id, only } => {
+                self.put_on_cut_list(doc_id, only);
+                ctx.request_repaint();
             }
             Action::UseLastGood {
                 job,
@@ -4427,6 +4679,7 @@ impl FlatCraftApp {
                     self.toast(Toast::warning(why));
                 }
             }
+            Action::Blade { machine, answer } => self.answer_blade(&machine, answer),
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
@@ -4521,6 +4774,11 @@ impl FlatCraftApp {
                 self.ui.settings.page = settings_window::Page::Shortcuts;
                 self.ui.show_settings = true;
             }
+            Action::ShowHands => {
+                self.ui.settings.search.clear();
+                self.ui.settings.page = settings_window::Page::Handwriting;
+                self.ui.show_settings = true;
+            }
             Action::TroubleshootRated {
                 entry,
                 index,
@@ -4551,7 +4809,7 @@ impl FlatCraftApp {
                     self.ui.unsaved = Some(Unsaved::QuitWords {
                         answered: Vec::new(),
                     });
-                } else if self.long.busy() {
+                } else if self.at_work().is_some() {
                     self.ui.unsaved = Some(Unsaved::Busy {
                         answered: Vec::new(),
                     });
@@ -4602,12 +4860,7 @@ impl FlatCraftApp {
             home::Start::Open => self.apply_one(ctx, Action::OpenDialog),
             home::Start::Import => {
                 let files = self.pick_imports();
-                if files.is_empty() {
-                    return;
-                }
-                if let Some(doc_id) = self.new_project() {
-                    self.import_picked(doc_id, files);
-                }
+                self.import_into(import_ask::Target::NewProject, files);
             }
             // No question first: the Quick check is the usual start, and
             // its panel fits it to any piece.
@@ -4830,7 +5083,9 @@ impl FlatCraftApp {
             }
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
-            None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
+            None if self.at_work().is_some() => {
+                self.ui.unsaved = Some(Unsaved::Busy { answered });
+            }
             None if self.unfinished_jobs() > 0 => self.ask_about_jobs(answered, true),
             None => self.close_window(ctx),
         }
@@ -4993,6 +5248,11 @@ impl FlatCraftApp {
         }
     }
 
+    /// Whether the document `doc_id` is no longer open.
+    fn is_closed(&self, doc_id: u64) -> bool {
+        lock(&self.session).doc_index(doc_id).is_err()
+    }
+
     /// The name a tab shows for a document: its file name, or "Untitled N".
     pub fn doc_name(&self, doc_id: u64) -> String {
         let path = {
@@ -5014,29 +5274,31 @@ impl FlatCraftApp {
         files
     }
 
-    /// Imports the files picked in the Import dialog into `doc_id`. One
-    /// file is imported on its own, several go as a drop of them does.
-    fn import_picked(&mut self, doc_id: u64, files: Vec<PathBuf>) {
-        match files.as_slice() {
-            [one] => {
-                self.run_on(doc_id, "object.import", json!({ "path": one }));
-            }
-            _ => self.import_files(Some(doc_id), files),
+    /// Imports `files`, and asks first what has to be asked.
+    fn import_into(&mut self, target: import_ask::Target, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.request_import(import_ask::Request {
+                files,
+                target,
+                rest: Vec::new(),
+                picks: Vec::new(),
+            });
         }
     }
 
-    /// Imports dropped, pasted or picked files as one command, into the
-    /// document `doc_id` or else the active one.
-    fn import_files(&mut self, doc_id: Option<u64>, files: Vec<PathBuf>) {
-        if files.is_empty() {
-            return;
-        }
-        // The active document now: an earlier file of the same drop may
-        // have opened a project.
-        // That project opens before them (one long command at a time), so
-        // the files go into the document active when their import begins.
+    /// Imports dropped, pasted or picked files whole as one command, into the
+    /// document `doc_id`, or without it into the one active when the import
+    /// begins: a project that opens before them (one long command at a
+    /// time). `failed` were looked at and
+    /// cannot be read: the notice names them too.
+    fn import_files(
+        &mut self,
+        doc_id: Option<u64>,
+        files: Vec<PathBuf>,
+        failed: Vec<(PathBuf, String)>,
+    ) {
         let params = match files.as_slice() {
-            [one] => json!({ "path": one }),
+            [one] if failed.is_empty() => json!({ "path": one }),
             _ => json!({ "paths": files }),
         };
         self.run_long(long::LongJob {
@@ -5045,7 +5307,11 @@ impl FlatCraftApp {
                 command: "object.import",
                 params,
             },
-            then: long::Then::ImportToPrepare,
+            then: long::Then::ImportToPrepare {
+                failed,
+                from: self.ui.workspace,
+                again: None,
+            },
         });
     }
 
@@ -5128,6 +5394,13 @@ impl FlatCraftApp {
             file_name: Some(name),
             directory: dir,
         };
+        // Before the save dialog: the selection can change while it is open.
+        let selected: Vec<u64> = {
+            let s = lock(&self.session);
+            let doc = s.doc_index(d.doc_id).ok().map(|i| &s.docs[i]);
+            let ids = doc.into_iter().flat_map(|d| d.selection.iter());
+            ids.map(|id| id.0).collect()
+        };
         let Some(path) = self.files.save_file(&req) else {
             return;
         };
@@ -5139,7 +5412,11 @@ impl FlatCraftApp {
             "path": path,
             "format": ext,
             "scope": scope,
+            "selected": selected,
             "include_skipped": d.include_skipped,
+            // Always what the window showed: the command counts the steps by
+            // the lines it writes, which the window does not know.
+            "layers": d.layers.id(),
         });
         self.run_long(long::LongJob {
             work: long::Work::Command {
@@ -5361,6 +5638,15 @@ impl FlatCraftApp {
         if let Some(e) = result["cut_log_error"].as_str() {
             self.toast(Toast::error(e.to_string()));
         }
+        let blade_line = result["job_id"]
+            .as_u64()
+            .and_then(|id| self.file_passed_by(flatcraft_engine::jobs::JobId(id)));
+        let wrote = |note: Toast, wrote: String| match blade_line {
+            Some((line, set)) => note
+                .with_detail(format!("{wrote}\n{line}"))
+                .with_action(set),
+            None => note.with_detail(wrote),
+        };
         // The one-tap rating on the end note of a cut on a plotter, never
         // after File Output. "How did it go?" no longer opens by itself.
         let rating = result["cut_log_entry"].as_str().and_then(|id| {
@@ -5399,11 +5685,8 @@ impl FlatCraftApp {
             return;
         };
         if punch {
-            self.toast(
-                Toast::success(PUNCH_IT)
-                    .with_detail(first.display().to_string())
-                    .with_reveal(first),
-            );
+            let note = wrote(Toast::success(PUNCH_IT), first.display().to_string());
+            self.toast(note.with_reveal(first));
             return;
         }
         let names: Vec<String> = files.iter().map(|f| display_name(f)).collect();
@@ -5411,11 +5694,9 @@ impl FlatCraftApp {
             .parent()
             .map(|d| d.display().to_string())
             .unwrap_or_default();
-        self.toast(
-            Toast::success(format!("Sent! {quote}"))
-                .with_detail(format!("Wrote {} to {dir}", names.join(", ")))
-                .with_reveal(first),
-        );
+        let note = Toast::success(format!("Sent! {quote}"));
+        let note = wrote(note, format!("Wrote {} to {dir}", names.join(", ")));
+        self.toast(note.with_reveal(first));
     }
 
     /// Shows the end note `note` with its one-tap rating. One rating note
@@ -5800,13 +6081,19 @@ fn unreadable(path: &Path, why: &str) -> Toast {
     Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
 }
 
-/// The notice of `n` imported files that were put next to each other in
-/// document `doc_id` at `revision`, with the way back to the places the
-/// files gave. `failure` is the notice of the files that did not come in;
-/// both are one.
-fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>) -> Toast {
-    let mut title = format!("{n} files imported side by side");
-    let mut detail = toasts::OWN_PLACES_ASK.to_string();
+/// What moves the imported objects of the reply `v` back to where their files
+/// have them; empty when their arranging is an undo step of its own.
+fn own_places(v: &Value) -> Vec<(u64, f64, f64)> {
+    serde_json::from_value(v["own_places"].clone()).unwrap_or_default()
+}
+
+/// The notice of the imported files or pages of the reply `v` that were put
+/// next to each other in document `doc_id` at `revision`, with the way back
+/// to the places the files gave. `failure` is the notice of what did not
+/// come in; both are one.
+fn arranged_notice(doc_id: u64, revision: u64, v: &Value, failure: Option<Toast>) -> Toast {
+    let mut title = format!("{} imported side by side", import_ask::said::came(v));
+    let mut detail = import_ask::said::kinds(v).ask().to_string();
     let (mut after, mut toast) = (None, Toast::info(""));
     if let Some(f) = failure {
         title = format!("{title}. {}", f.text);
@@ -5824,6 +6111,8 @@ fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>)
         after,
         asked: None,
         split: None,
+        back: own_places(v),
+        came: import_ask::said::kinds(v),
     })
 }
 
@@ -5832,7 +6121,9 @@ fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>)
 /// shows as "The plotter is not connected. ..."
 pub fn person_text(e: &CommandError) -> String {
     match e {
-        CommandError::NotFound(m) | CommandError::Refused(m) => m.clone(),
+        CommandError::NotFound(m)
+        | CommandError::Refused(m)
+        | CommandError::UnitMissing { text: m, .. } => m.clone(),
         other => other.to_string(),
     }
 }
@@ -5934,7 +6225,8 @@ pub fn small_icon_button(
 /// The one builder of [`icon_button`], [`icon_toggle`] and
 /// [`small_icon_button`]: an [`ICON_SIZE`] icon, or a `small`
 /// [`metrics::ICON_SMALL`] one in an [`metrics::ICON_BUTTON`] square; `on`
-/// is the pressed state of a toggle, `None` for a plain button.
+/// is the pressed state of a toggle, `None` for a plain button. A dimmed one
+/// keeps the click from what lies under it.
 #[allow(clippy::too_many_arguments)]
 fn icon_button_sized(
     ui: &mut egui::Ui,
@@ -5974,6 +6266,9 @@ fn icon_button_sized(
         })
         .inner
     };
+    if why.is_some() {
+        groups::keep_clicks(ui, r.rect, r.id);
+    }
     if let Some(on) = on {
         r.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Button, why.is_none(), on, name)
@@ -6014,8 +6309,13 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let ctx = ui.ctx().clone();
     calc::note_keys(&ctx);
     let mut actions = Vec::new();
+    app.ui.prepare.end_nudge(&ctx, (app.clock)());
     let (active, open) = {
         let mut s = lock(&app.session);
+        // The groups by shape beside what the arrow keys moved arrange now.
+        if app.ui.prepare.nudge.is_none() {
+            s.settle_moves();
+        }
         // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();
@@ -6066,8 +6366,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_journal(&ctx);
     app.pump_manage(&ctx);
     app.pump_kept_jobs(&ctx);
+    app.pump_cut_list(&ctx);
+    app.pump_together(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
+    app.pump_earlier(&ctx);
+    app.pump_import_ask();
     // A cut's "How did it go?" waits until no other dialog is open;
     // held-back questions come one after another.
     if !app.ui.outcome_next.is_empty() && !modal_open(app) {
@@ -6098,10 +6402,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // A quit that waited for a long command or for jobs goes on once
     // they are done.
     match &app.ui.unsaved {
-        Some(Unsaved::Busy { answered }) if !app.long.busy() => {
+        Some(Unsaved::Busy { answered }) if app.at_work().is_none() => {
             let answered = answered.clone();
             app.ui.unsaved = None;
-            app.ask_next_or_quit(&ctx, answered);
+            // The pages of a file or a checked handwriting need the person.
+            let news = app.ui.show_settings && app.ui.settings.handwriting.has_news();
+            if !news && !app.ui.import_ask.shows() {
+                app.ask_next_or_quit(&ctx, answered);
+            }
         }
         Some(Unsaved::Jobs { answered }) => {
             let answered = answered.clone();
@@ -6138,7 +6446,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         let events = std::mem::take(&mut app.injected);
         ctx.input_mut(|i| i.events.extend(events));
     }
-    dropped_files(&ctx, &app.tokens, &mut actions);
+    if dropped_files(&ctx, modal_dialog_open(&app.ui), &mut actions) {
+        app.toast(Toast::warning(DROP_LATER));
+    }
     let focus_event = |want: bool| {
         ctx.input(|i| {
             i.raw
@@ -6407,6 +6717,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         arrange::keep_or_close(&mut app.ui.prepare, snap);
         app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
     }
+    app.pump_shapes(&ctx);
     switcher::ribbon(
         ui,
         &mut frame::FrameCx {
@@ -6472,6 +6783,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
+    app.ui.hand_samples.drawn();
     app.machines_workspace(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
@@ -6494,12 +6806,15 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         rated_step::find_logged(&lock(&session), &d.entry, d.loaded.as_deref(), index).err()
     };
     outcome::show(&ctx, &mut app.ui.outcome, &helper_why, &t, &mut actions);
+    app.earlier_picker(&ctx);
     app.stop_question(&ctx);
+    app.mirror_question(&ctx);
     app.start_check_cards(&ctx);
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
     home::discard_dialog(&ctx, app, &mut actions);
+    app.show_import_ask(&ctx);
 
     app.note_workspace();
     if app.ui.workspace != Workspace::Home {
@@ -6543,6 +6858,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let behind = app.ui.materials.form_open()
         || app.ui.manage.remove.is_some()
         || app.ui.manage.add_tool.is_some()
+        || app.ui.import_ask.shows()
         || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
@@ -6634,8 +6950,32 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 }
                 ctx.request_repaint();
             }
+            toasts::Event::Action(toast, toasts::ToastAction::UndoRemove { id }) => {
+                app.undo_remove(toast, &id);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(toast, toasts::ToastAction::OpenJobs) => {
+                app.open_cut_list(toast);
+                ctx.request_repaint();
+            }
             toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
                 app.put_tool_back(id, &machine, *was);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::BladeBack { machine, set }) => {
+                app.take_blade_back(id, &machine, &set);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ChangeBlade { machine, tool }) => {
+                app.change_blade(id, &machine, tool);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::PickBlade { machine }) => {
+                app.pick_blade_of(id, &machine);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::AskBlade { machine }) => {
+                app.ask_blade_again(id, &machine);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
@@ -6658,46 +6998,53 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(
                 id,
-                toasts::ToastAction::Undo {
+                ref action @ (toasts::ToastAction::Undo {
                     doc_id, revision, ..
                 }
                 | toasts::ToastAction::OwnPlaces {
                     doc_id, revision, ..
-                },
+                }),
             ) => {
+                // An OK of Arrange once that waits is the last step, as for
+                // Undo: only that is taken back, and the notice stays.
+                let is_undo = matches!(action, toasts::ToastAction::Undo { .. });
+                if is_undo && app.ui.prepare.shape_preview.take_back(doc_id) {
+                    ctx.request_repaint();
+                    continue;
+                }
                 // Only while nothing else changed: an agent's step may have
                 // landed since the frame drew the button.
                 let current = {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
-                let mut again = None;
+                // The own places come at the first click. An OK that waits was
+                // for the places before: the card stays and shows the new ones.
+                if !is_undo && current == Some(revision) {
+                    app.ui.prepare.shape_preview.take_back(doc_id);
+                }
+                let (mut again, mut places) = (None, Vec::new());
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
-                    && let Some(toasts::ToastAction::OwnPlaces { after, split, .. }) =
-                        t.action.take()
+                    && let Some(toasts::ToastAction::OwnPlaces {
+                        after, split, back, ..
+                    }) = t.action.take()
                 {
                     t.detail = after;
                     again = split;
+                    places = back;
                 }
                 // The notice names the change it takes back, so its Undo
                 // works in every workspace (the app bar's does not).
-                if current == Some(revision) {
+                if current == Some(revision) && !places.is_empty() {
+                    app.pages_to_own_places(doc_id, &places, again);
+                } else if current == Some(revision) {
                     app.execute("edit.undo", json!({ "doc_id": doc_id }));
                     // A colour split lies on top of the arranging: it was
                     // just taken back, the next step is the arranging, and
                     // the split runs again on the files' own places.
                     if let Some(params) = again {
                         app.execute("edit.undo", json!({ "doc_id": doc_id }));
-                        app.run_long(long::LongJob {
-                            work: long::Work::Command {
-                                doc_id: Some(doc_id),
-                                command: "object.split_by_colour",
-                                params,
-                            },
-                            then: long::Then::Command {
-                                doc_id: Some(doc_id),
-                            },
-                        });
+                        app.split_again(doc_id, params);
                     }
                 }
                 ctx.request_repaint();
@@ -6713,6 +7060,45 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
 }
 
 impl FlatCraftApp {
+    /// Runs a colour split again that was taken back for the arranging.
+    fn split_again(&mut self, doc_id: u64, params: Value) {
+        self.run_long(long::LongJob {
+            work: long::Work::Command {
+                doc_id: Some(doc_id),
+                command: "object.split_by_colour",
+                params,
+            },
+            then: long::Then::Command {
+                doc_id: Some(doc_id),
+            },
+        });
+    }
+
+    /// Moves imported objects back to where their files have them, one undo step
+    /// of its own: their arranging and their import are one, so an Undo would
+    /// take the pages away. A colour split that lies on top (`split`) runs
+    /// again on the places of the file.
+    fn pages_to_own_places(
+        &mut self,
+        doc_id: u64,
+        places: &[(u64, f64, f64)],
+        split: Option<Value>,
+    ) {
+        if split.is_some() {
+            self.execute("edit.undo", json!({ "doc_id": doc_id }));
+        }
+        let moved = {
+            let mut s = lock(&self.session);
+            flatcraft_engine::unlocked::to_own_places(&mut s, doc_id, places)
+        };
+        if let Err(e) = moved {
+            self.toast(Toast::error(person_text(&e)));
+        }
+        if let Some(params) = split {
+            self.split_again(doc_id, params);
+        }
+    }
+
     /// The menu bar's actions that may run now. The menu lives outside
     /// egui, so a dialog does not block it: while one is open (see
     /// [`modal_open`]) only Quit goes through, which asks about unsaved
@@ -6767,10 +7153,13 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.troubleshoot.open
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
+        || ui.jobs.together.asking()
+        || ui.earlier.picking()
         || ui.manage.remove.is_some()
         || ui.manage.add_tool.is_some()
         || ui.materials.form_open()
         || ui.home.discard.is_some()
+        || ui.import_ask.shows()
         || profiles_window::asking(&ui.profiles)
 }
 
@@ -6802,7 +7191,7 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
         return;
     }
     let dirty = app.dirty_docs();
-    let busy = app.long.busy();
+    let busy = app.at_work().is_some();
     let jobs = app.unfinished_jobs() > 0;
     let words = !app.docs_with_words(&[]).is_empty();
     if dirty.is_empty() && !words && !busy && !jobs {
@@ -6841,10 +7230,10 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
 }
 
 /// The cards of the unsaved-changes dialog's buttons.
-pub const SAVE_HINT: &str = "Save the changes to the project file, then go on.";
+pub const SAVE_HINT: &str = "Saves the changes to the project file, then goes on.";
 pub const DONT_SAVE_HINT: &str =
-    "Throw away the changes since the last save and go on. This cannot be undone.";
-pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its changes.";
+    "Throws away the changes since the last save and goes on. This cannot be undone.";
+pub const KEEP_OPEN_HINT: &str = "Stops here and keeps the document open with its changes.";
 /// One more line in the save question: words that no save keeps.
 pub const WORDS_NOT_SAVED: &str =
     "New words for handwriting are not written yet. Saving does not keep them.";
@@ -6855,23 +7244,22 @@ pub const QUIT_WORDS: &str = "Quit without your new words?";
 /// Its buttons and their cards.
 pub const CLOSE_ANYWAY: &str = "Close anyway";
 pub const KEEP_OPEN: &str = "Keep open";
-pub const CLOSE_ANYWAY_HINT: &str = "Close and forget the words. This cannot be undone.";
+pub const CLOSE_ANYWAY_HINT: &str = "Closes and forgets the words. This cannot be undone.";
 pub const KEEP_OPEN_WORDS_HINT: &str =
-    "Stop here. Press Apply in the Handwriting section to write the words.";
+    "Stops here. Press Apply in the Handwriting section to write the words.";
 /// Somebody else closed a project with such words.
 pub const WORDS_CLOSED: &str =
     "A project was closed, and its new words for handwriting are gone. They were not written yet.";
 /// The cards of "Quit while FlatCraft is still working?".
-pub const QUIT_BUSY_HINT: &str =
-    "Quit FlatCraft now. The import, trace or export that runs is lost.";
-pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing quits.";
+pub const QUIT_BUSY_HINT: &str = "Quits FlatCraft now. The work that still runs is lost.";
+pub const STAY_BUSY_HINT: &str = "Keeps FlatCraft open, so you go on working. Nothing quits.";
 /// The title of the question before quitting with jobs that are not
 /// finished.
 pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
 /// The cards of "Quit FlatCraft?" with jobs.
 pub const QUIT_JOBS_HINT: &str =
-    "Stop the running job where it is, drop the queued jobs and quit FlatCraft.";
-pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
+    "Stops the running job where it is, drops the queued jobs and quits FlatCraft.";
+pub const KEEP_WORKING_HINT: &str = "Keeps FlatCraft open. The jobs go on, and nothing is stopped.";
 /// How long "Quit anyway" waits for a running step to stop before the
 /// window closes anyway.
 pub const QUIT_STOP_WAIT: Duration = Duration::from_secs(5);
@@ -6893,7 +7281,7 @@ pub const QUIT_HELD_BACK: &str =
 pub const QUIT_WATCH_LINE: &str =
     "The plotter goes on with what it already has. FlatCraft asks about it at the next start.";
 /// The card of "Quit anyway" while FlatCraft watches a plotter cut.
-pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job goes on: only its touchscreen or its power switch stops it.";
+pub const QUIT_WATCH_HINT: &str = "Stops what is still being sent, drops the queued jobs and quits. A plotter that has its whole job goes on.\nOnly its touchscreen or its power switch stops it.";
 
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished while
 /// FlatCraft watches a plotter cut ([`QUIT_WATCH_LINE`] follows).
@@ -6948,14 +7336,14 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
     use dialog::{Dialog, Kind};
     let doc = match asked {
         Unsaved::Busy { .. } => {
-            let note = app.long.note().unwrap_or_else(|| "Working...".into());
+            let note = app.at_work().unwrap_or_else(|| "Working...".into());
             return Dialog::new(
                 "unsaved",
                 Kind::Warning,
                 "Quit while FlatCraft is still working?",
             )
             .body(format!("FlatCraft is still at it: {note}"))
-            .body("FlatCraft quits by itself when it is done. If you quit now, that work is lost: an import is not added and an export is not written.")
+            .body("FlatCraft quits by itself when it is done, unless it needs you. If you quit now, that work is lost.")
             .secondary("Quit anyway", false)
             .secondary_hint(QUIT_BUSY_HINT)
             .cancel_hint(STAY_BUSY_HINT);
@@ -7039,15 +7427,25 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
 /// warning about a broken preferences file as a toast.
 fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let now = (app.clock)();
-    let (theme, warning, tips) = {
+    let (theme, warning, tips, distance) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
+        groups::set_always_full(
+            ctx,
+            s.prefs.hover_cards == flatcraft_engine::prefs::HoverCards::AlwaysFull,
+        );
         // Also after `Session::update_prefs` read back another window's.
         let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.
         let theme = app.ui.settings.preview_theme.unwrap_or(s.prefs.theme);
-        (theme, s.take_prefs_warning(), tips)
+        let change = (app.distance_seen, s.prefs.object_distance());
+        arrange::follow_distance(&mut app.ui.prepare, change, &s.prefs.tool_cards);
+        (theme, s.take_prefs_warning(), tips, change.1)
     };
+    let was = std::mem::replace(&mut app.distance_seen, distance);
+    if was != distance {
+        app.ui.jobs.together.follow_distance();
+    }
     if let Some(tips) = tips {
         follow_tips(ctx, app, tips);
     }
@@ -7081,8 +7479,10 @@ fn follow_tips(
 }
 
 /// Files dropped on the window this frame become one action; while files
-/// hover over the window, a hint says what dropping does.
-fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
+/// hover over the window, a hint says what dropping does. While a dialog is
+/// open (`modal`) they would go into the design behind it: none is taken, and
+/// the answer is true when there were some.
+fn dropped_files(ctx: &egui::Context, modal: bool, actions: &mut Vec<Action>) -> bool {
     let (dropped, hovering) = ctx.input(|i| {
         let dropped: Vec<PathBuf> = i
             .raw
@@ -7092,7 +7492,8 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
             .collect();
         (dropped, !i.raw.hovered_files.is_empty())
     });
-    if !dropped.is_empty() {
+    let refused = modal && !dropped.is_empty();
+    if !dropped.is_empty() && !modal {
         actions.push(Action::Dropped(dropped));
     }
     if hovering {
@@ -7101,16 +7502,26 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
             egui::Id::unique("flatcraft-drop-hint"),
         ));
         let rect = ctx.content_rect();
-        painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Drop it! SVGs, PDFs and images are imported, projects open.",
-            fonts::medium(metrics::TEXT_DISPLAY),
-            t.text,
-        );
+        painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
+        // The window is dark under it in both themes.
+        let ink = Tokens::dark().text;
+        let font = fonts::medium(metrics::TEXT_DISPLAY);
+        let hint = if modal { DROP_LATER } else { DROP_HINT };
+        let mut job = egui::text::LayoutJob::simple(hint.into(), font, ink, f32::INFINITY);
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(egui::pos2(rect.center().x, top), galley, ink);
     }
+    refused
 }
+
+/// Files were dropped, or are held, over an open dialog.
+pub const DROP_LATER: &str = "Close the open window first, then drop the files again.";
+
+/// What the window says while files are held over it.
+const DROP_HINT: &str =
+    "Drop it! SVG, PDF, Illustrator, DXF and picture files\nare imported, projects open.";
 
 /// Layout's keys, unless a text field (or another widget) has the
 /// keyboard or a menu is open (Escape closes that first): Cmd+A (Ctrl+A)
@@ -7215,6 +7626,7 @@ fn prepare_keys(
     // focus on Escape before this runs.
     if st.panel.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
         st.panel = None;
+        st.shape_preview.stop();
         return;
     }
     // Then Escape takes the Job panel shown over a selection back to the
@@ -7466,6 +7878,7 @@ impl eframe::App for FlatCraftApp {
         self.ui.settings.handwriting.close(&self.config_dir);
         // The system may end FlatCraft without a close request.
         self.save_typed_notes(&mut Vec::new());
+        self.close_cut_list();
         self.autosave.exit();
     }
 
@@ -7482,4 +7895,32 @@ fn active_material(doc: &flatcraft_core::document::Document) -> String {
         .unwrap_or_else(|| doc.job.primary())
         .material_id
         .clone()
+}
+
+#[cfg(test)]
+mod import_texts {
+    use super::{DROP_HINT, sysclip, tools};
+
+    /// Every text that lists what can be imported names all kinds of files.
+    #[test]
+    fn they_name_every_kind_of_file() {
+        let files = tools::GROUPS.iter().find(|g| g.title == "Files").unwrap();
+        let import = tools::TOOLS.iter().find(|t| t.id == "import").unwrap();
+        let link = sysclip::kind_card(flatcraft_engine::paste::offer::Kind::Files);
+        for text in [
+            DROP_HINT,
+            files.description,
+            import.description,
+            sysclip::FILE_LINK_CARD,
+            link,
+        ] {
+            for kind in ["SVG", "PDF", "Illustrator", "DXF"] {
+                assert!(text.contains(kind), "{kind}: {text}");
+            }
+        }
+        // The hover cards explain the term.
+        for card in [files.description, import.description, link] {
+            assert!(card.contains("CAD"), "{card}");
+        }
+    }
 }

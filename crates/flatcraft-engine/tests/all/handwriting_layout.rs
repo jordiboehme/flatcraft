@@ -36,6 +36,7 @@ fn hand(words: &[&str]) -> Handwriting {
         align: Align::Left,
         neatness: 0.5,
         baseline: [0.0, 0.0],
+        hand: None,
     }
 }
 

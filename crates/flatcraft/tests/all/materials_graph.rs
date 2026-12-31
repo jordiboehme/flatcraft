@@ -345,9 +345,14 @@ fn own_cut() -> CutPoint {
     }
 }
 
+/// The card of a cut as a person reads it.
+fn said(c: &CutPoint, short: &str) -> String {
+    flatcraft::ui::groups::full(&hover_text(c, short))
+}
+
 #[test]
 fn hover_text_of_an_own_cut() {
-    let t = hover_text(&own_cut(), "Cameo 2");
+    let t = said(&own_cut(), "Cameo 2");
     assert!(t.contains("Cameo 2: speed 5, force 10"), "{t}");
     assert_eq!(
         t,
@@ -372,21 +377,21 @@ fn hover_text_of_a_translated_report() {
     c.mm_s = None;
     // A report of the window's model reads in its numbers.
     assert_eq!(
-        hover_text(&c, "Cameo 2"),
+        said(&c, "Cameo 2"),
         "Report, Cameo 2: too deep. Cameo 2: speed 5, force 14 (about 98 g)."
     );
     // A report of another model: its own numbers, and how it came over.
     c.machine_model = "Cameo 4".into();
     c.translated = true;
     assert_eq!(
-        hover_text(&c, "Cameo 2"),
+        said(&c, "Cameo 2"),
         "Report, Cameo 4: too deep. Cameo 4: speed 5, force 14 (about 98 g). Translated through measured anchors."
     );
     c.extrapolated = true;
     assert!(
-        hover_text(&c, "Cameo 2").ends_with(" Translated outside the measured range."),
+        said(&c, "Cameo 2").ends_with(" Translated outside the measured range."),
         "{}",
-        hover_text(&c, "Cameo 2")
+        said(&c, "Cameo 2")
     );
 }
 

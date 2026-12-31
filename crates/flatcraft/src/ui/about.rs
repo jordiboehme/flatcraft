@@ -18,12 +18,14 @@ use super::Action;
 use super::groups;
 use super::icons::{self, Icon};
 use super::rng::XorShift;
-use super::settings_handwriting::DUCTUS_URL;
 use super::theme;
 use super::theme::Tokens;
 
+/// The page of the model behind the built-in hand.
+pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";
+
 /// The release motto under the version. It is set per release.
-pub const MOTTO: &str = "Number 5 Is Alive!";
+pub const MOTTO: &str = "I love it when a plan comes together.";
 
 pub const TAGLINE: &str = "Your plotter, leveled up.";
 
@@ -454,7 +456,7 @@ fn wordmark() -> Vec<Vec<Point>> {
             path.apply_affine(kurbo::Affine::translate(WORDMARK_AT));
             let mut ring = Vec::new();
             // 0.05 banner units: well under a pixel of the dialog.
-            kurbo::flatten(path, 0.05, |el| match el {
+            flatcraft_path::flatten::lines(path, 0.05, |el| match el {
                 kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => ring.push(mm((p.x, p.y))),
                 kurbo::PathEl::ClosePath => {
                     if let Some(&first) = ring.first()

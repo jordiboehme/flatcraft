@@ -50,16 +50,21 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 42] = [
+const REACHABLE: [(&str, &[&str]); 44] = [
     ("job.test_cut", &["Start with a test cut"]),
     ("plan.last_good", &["Different from your last good cut"]),
     ("tools.blade_angle", &["How a blade angle is counted"]),
+    ("tools.which_blade", &["Which blade is in the machine"]),
     ("hint.strokes_cut_once", &["Strokes cut once"]),
     ("hint.objects_overlap", &["Objects overlap"]),
     ("hint.group_objects_close", &["Close objects in a group"]),
     ("hint.weld_split", &["Merged outline in pieces"]),
     ("hint.offset_band_thin", &["Thin band"]),
     ("show_all_hints", &["Show all hints"]),
+    (
+        "hover_cards",
+        &["Hover cards: Short first", "Hover cards: Always full"],
+    ),
     (
         "snap_distance_px",
         &["Snap distance", "Snap distance value"],
@@ -102,6 +107,7 @@ const REACHABLE: [(&str, &[&str]); 42] = [
             "Cut strategy: Outlines last",
         ],
     ),
+    ("object_distance_mm", &[settings_window::OBJECT_DISTANCE]),
     ("roll_start_gap_mm", &[settings_window::ROLL_GAP]),
     (
         "rotate_each",
@@ -122,12 +128,11 @@ const REACHABLE: [(&str, &[&str]); 42] = [
         ],
     ),
     ("offer_save", &[settings_window::OFFER_SAVE]),
-    ("handwriting", &["Model: Built-in", "Model: My own model"]),
+    ("handwriting", &["Built-in"]),
     (
-        "handwriting_file",
-        &["Pick file...", "How to make your own"],
+        "handwriting_add",
+        &["Add handwriting...", "How to make your own"],
     ),
-    ("handwriting_sample", &["About Sample"]),
     ("allow_agent_cuts", &["Allow agents to start jobs"]),
     (
         "mcp",
@@ -521,7 +526,11 @@ fn the_window_fits_at_900_by_600() {
         // Machines rail behind it, at the window's right edge, is not the
         // page.
         let shapes = common::painted_in(&h, window.expand(1.0));
-        assert!(shapes.len() > 20, "the page paints: {}", shapes.len());
+        // The page is there: its first row shows a name of its own.
+        let first = |(id, _): &&(&str, &[&str])| settings_window::row(id).page == page;
+        let (_, own) = REACHABLE.iter().find(first).unwrap();
+        let own = own[0];
+        assert!(h.query_by_label(own).is_some(), "{own} on {}", page.name());
         for shape in shapes {
             let r = shape.visual_bounding_rect();
             let inside = r.is_finite()
@@ -967,7 +976,7 @@ fn the_recent_jobs_choice_is_stored_on_ok() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Jobs");
+    open_recent(&mut h);
     click(&mut h, "Recent jobs: Last days");
     h.get_by_label("Recent jobs count").click();
     h.run_plan();
@@ -979,6 +988,13 @@ fn the_recent_jobs_choice_is_stored_on_ok() {
     click(&mut h, "OK");
     assert_eq!(stored_prefs(&dir).jobs_list, JobsListLimit::Days(14));
     assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Days(14));
+}
+
+/// The page Jobs, scrolled down to Recent jobs.
+fn open_recent(h: &mut AppHarness) {
+    open(h, "Jobs");
+    h.get_by_label("Recent jobs count").scroll_to_me();
+    h.run_plan();
 }
 
 /// Logs a cut for each of `ids`, oldest first, with a stand-in for its data.
@@ -1027,7 +1043,7 @@ fn a_smaller_recent_list_lets_the_older_data_go() {
     // own sweep keeps all of them either way: the list shows seven.
     recent_jobs(&dir, &["a", "b", "c"]);
     let type_two = |h: &mut AppHarness| {
-        open(h, "Jobs");
+        open_recent(h);
         h.get_by_label("Recent jobs count").click();
         h.run_plan();
         h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
@@ -1093,12 +1109,11 @@ fn the_recent_jobs_card_says_what_is_kept_and_where() {
     let mut wrong = Vec::new();
     for fact in [
         "Recent",
-        "For each that can run again, FlatCraft keeps a file",
-        "lines, picture, settings, names, notes",
-        "where your project file is",
-        "No agent and no debug report gets that file",
-        "A job that leaves the list, also by a smaller number, loses it for good",
-        "The journal keeps every job with its name and where its project file is",
+        "lines, picture, settings, names, notes and design",
+        "where your project is",
+        "No agent or debug report gets them",
+        "A job that leaves the list, also by a smaller number, can never run again",
+        "The journal keeps every job",
         "a debug report has the newest 20",
     ] {
         if !card.contains(fact) {
@@ -1148,7 +1163,7 @@ fn the_recent_jobs_count_names_its_unit() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Jobs");
+    open_recent(&mut h);
     let field = h.get_by_label("Recent jobs count").rect();
     let unit = |h: &AppHarness, word: &str| {
         h.query_all_by_label(word)

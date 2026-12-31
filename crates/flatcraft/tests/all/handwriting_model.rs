@@ -96,3 +96,18 @@ fn the_packages_ship_the_file_the_app_looks_for() {
         assert!(script.contains(file), "{file}");
     }
 }
+
+/// The lines of old projects have only the name inside the model file, and a
+/// computer without that file must still know it. The names in `hand.txt`
+/// and the sum belong to this file: a new model changes the sum. Then look
+/// at step 5 of "To take a new model" in docs/release.md.
+#[test]
+fn the_name_inside_the_model_is_known_without_it() {
+    let fetch = include_str!("../../../../.github/scripts/handwriting-model.sh");
+    let sum = "sha256=8809b1fd281e7d27ce2fc771a75adbcb2a80c820534e70a6ad7c8cc655a4ffb7";
+    assert!(fetch.lines().any(|l| l == sum), "another model");
+    let written = include_str!("samples/drawn/hand.txt");
+    let name = written.lines().next().unwrap().strip_prefix("model ");
+    let without = flatcraft_engine::handwriting::Handwriter::none();
+    assert_eq!(Some(without.built_in_name()), name);
+}

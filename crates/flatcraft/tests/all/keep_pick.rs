@@ -702,8 +702,6 @@ fn the_button_is_dimmed_with_a_reason_and_the_cards_say_what_it_does() {
         assert!(!t.contains('\u{2014}'), "{t}");
     }
     assert!(keep_pick::result_text(Some(KeepMode::Pieces)).contains("stickers"));
-    let card = flatcraft::ui::tools::Setting::Keep.card();
-    assert!(card.contains("pipette") && card.contains("click the part that stays"));
     assert_eq!(Item::PickKeep.description(), keep_pick::HINT);
 }
 

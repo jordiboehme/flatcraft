@@ -18,7 +18,7 @@ use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, LastGood, Sym
 
 use super::Action;
 use super::dialog::{Dialog, Kind};
-use super::groups::card;
+use super::groups::{by_sentence, card};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
 
@@ -30,9 +30,9 @@ pub const TITLE: &str = "It didn't cut right?";
 pub const LABEL_PEN: &str = "It didn't draw right...";
 pub const TITLE_PEN: &str = "It didn't draw right?";
 /// The card of the button that opens the helper.
-pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong and get a list of what to check, in order. Its buttons change only this job, and Undo takes each one back.";
+pub const OPEN_HINT: &str = "Helps when a cut went wrong: it lists what to check, in order. Its buttons change only this job.\nTell FlatCraft what went wrong first. Undo takes each change back.";
 /// The card of the list's Cut the test: what it does, and where.
-pub const TEST_CUT_CARD: &str = "Adds the peel test and sends only that test to your machine. A plotter cuts it, File Output writes it as a file. The Simulator plays only whole jobs, so pick another machine first.";
+pub const TEST_CUT_CARD: &str = "Adds the peel test and sends only that test to your machine.\nA plotter cuts it, File Output writes it as a file. The Simulator plays only whole jobs, so pick another machine first.";
 /// The line under the title.
 pub const ASK: &str = "What happened? Pick the closest.";
 /// The card of Close.
@@ -289,7 +289,7 @@ fn item_row(
     let mut leave = false;
     let title = format!("{number}. {}", it.title);
     let r = ui.label(RichText::new(&title).font(metrics::section_title()));
-    card(&r, &it.title, &it.hint, None, false);
+    card(&r, &it.title, &by_sentence(&it.hint), None, false);
     if it.likely {
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(
@@ -304,7 +304,7 @@ fn item_row(
         });
     }
     let r = ui.add(egui::Label::new(it.message.as_str()).wrap());
-    card(&r, &it.title, &it.hint, None, false);
+    card(&r, &it.title, &by_sentence(&it.hint), None, false);
     if it.check == Check::LastGood
         && let Some(g) = &list.last_good
     {
@@ -341,7 +341,7 @@ fn item_row(
                 continue;
             };
             let r = ui.button(fix.label.as_str());
-            card(&r, &fix.label, &fix.description, None, false);
+            card(&r, &fix.label, &by_sentence(&fix.description), None, false);
             if r.clicked() {
                 actions.push(Action::run(doc_id, command.id(), fix.args.clone()));
             }
@@ -388,7 +388,7 @@ fn blocked_card(check: Check, label: &str, several: bool) -> String {
             "Mirrors the whole layout back as one group, so it reads right on material that is not iron-on.".into()
         }
         Check::Mirror if label == "Mirror the whole layout" => {
-            "Sets the cut's Mirror to Whole layout, so the cut is flipped for material cut from the back. The design on the canvas stays as it is.".into()
+            "Sets the cut's Mirror to Whole layout, so the cut is flipped. The design on the canvas stays as it is.\nIt is for material cut from the back.".into()
         }
         Check::Mirror => {
             "Mirrors the objects you mirrored by hand back, so only the cut flips them.".into()

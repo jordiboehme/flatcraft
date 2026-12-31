@@ -130,7 +130,10 @@ fn the_mat_card_says_what_the_moved_job_uses() {
     // 5 mm, the design, the blade offset and 0.05 mm: not 2 m.
     let card = flatcraft::ui::prepare::mat_card(&snap(&mut h));
     assert!(card.contains("Uses 25 mm of the roll."), "{card}");
-    assert!(card.contains("Only its size counts."), "{card}");
+    assert!(
+        card.contains("only the size of your design counts"),
+        "{card}"
+    );
     switch(&s, false);
     h.run_plan();
     let card = flatcraft::ui::prepare::mat_card(&snap(&mut h));

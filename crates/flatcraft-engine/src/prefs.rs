@@ -1,10 +1,16 @@
 //! App preferences, stored as `preferences.toml` in the config dir.
 
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use flatcraft_core::auto_arrange::{DEFAULT_SPACING_MM, SPACING_MM};
 use flatcraft_core::document::CutStrategy;
 use serde::{Deserialize, Serialize};
+
+pub use crate::handwriting::hands::HandwritingPrefs;
+use crate::handwriting::own;
 
 /// A strategy this version knows, else the default: one unknown value
 /// never resets every other preference.
@@ -27,12 +33,16 @@ fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListL
 /// else the default: a value that is no number never resets every other
 /// preference.
 fn lenient_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    let gap = match toml::Value::deserialize(d)? {
+    Ok(held_gap(number(d)?))
+}
+
+/// The number in the file, NaN for anything else.
+fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(match toml::Value::deserialize(d)? {
         toml::Value::Float(v) => v,
         toml::Value::Integer(v) => v as f64,
         _ => f64::NAN,
-    };
-    Ok(held_gap(gap))
+    })
 }
 
 fn held_gap(mm: f64) -> f64 {
@@ -43,33 +53,52 @@ fn held_gap(mm: f64) -> f64 {
     }
 }
 
-/// The hand this version knows, else the built-in one: a broken value never
-/// resets every other preference, and never names a file outside the
-/// folder of the models. The file is all it needs to know a model: what
-/// else is missing or broken loses only itself.
+/// The distance between objects, [`DEFAULT_SPACING_MM`] for one that is not
+/// offered: a broken value never resets every other preference.
+fn lenient_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(held_distance(number(d)?))
+}
+
+fn held_distance(mm: f64) -> f64 {
+    match SPACING_MM.contains(&mm) {
+        true => mm,
+        false => DEFAULT_SPACING_MM,
+    }
+}
+
+/// The distance between the pieces of the cut list as this version offers
+/// it, none for a value that is no number, as with [`lenient_gap`].
+fn lenient_cut_list_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let mm = number(d)?;
+    Ok(mm.is_finite().then(|| held_cut_list_gap(mm)))
+}
+
+fn held_cut_list_gap(mm: f64) -> f64 {
+    let range = crate::cut_list::sheet::GAP_MM;
+    mm.clamp(*range.start(), *range.end())
+}
+
+/// How a hover card starts as this version knows it, else the default: one
+/// unknown value never resets every other preference.
+fn lenient_hover_cards<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HoverCards, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(HoverCards::deserialize(value).unwrap_or_default())
+}
+
+/// On, unless the file says "false" plainly: a broken value never resets
+/// every other preference.
+fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(toml::Value::deserialize(d)? != toml::Value::Boolean(false))
+}
+
+/// The list of hands as far as it can be read: a broken value never resets
+/// every other preference, and never names a file outside the folder of the
+/// models.
 fn lenient_handwriting<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<HandwritingPrefs, D::Error> {
-    use crate::handwriting::own::{NO_NAME, is_model_file};
     let value = toml::Value::deserialize(d)?;
-    let model = value.get("model").and_then(|m| {
-        let text = |key| m.get(key).and_then(toml::Value::as_str);
-        let number = |key| {
-            let n = m.get(key).and_then(toml::Value::as_integer);
-            n.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
-        };
-        Some(OwnModel {
-            file: text("file").filter(|f| is_model_file(f))?.into(),
-            name: text("name").unwrap_or(NO_NAME).into(),
-            passed: number("passed"),
-            tries: number("tries"),
-        })
-    });
-    let own = value.get("own").and_then(toml::Value::as_bool);
-    Ok(HandwritingPrefs {
-        own: own.unwrap_or(false) && model.is_some(),
-        model,
-    })
+    Ok(HandwritingPrefs::from_toml(&value))
 }
 
 /// The range of the distance from the edge on a roll, mm.
@@ -77,6 +106,14 @@ pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
 /// That distance on a new install: room for the warm-up cut and a lead-in.
 const DEFAULT_ROLL_START_GAP_MM: f64 = 5.0;
+
+/// The keys in [`Preferences::tool_cards`] of the fields that start with
+/// [`Preferences::object_distance`]: the command and its parameter.
+pub const DISTANCE_CARDS: [&str; 3] = [
+    "arrange.auto spacing_mm",
+    "object.copies gap_x_mm",
+    "object.copies gap_y_mm",
+];
 
 /// The counts the limit of Recent in Jobs takes: jobs or days.
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
@@ -159,6 +196,18 @@ pub enum Theme {
     System,
 }
 
+/// How a hover card starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoverCards {
+    /// With what the thing does. The card grows to the full text while the
+    /// pointer rests.
+    #[default]
+    ShortFirst,
+    /// With the full text.
+    AlwaysFull,
+}
+
 /// What the person chose for a side panel: nothing yet (the panel follows
 /// the window width), collapsed to its rail, or open. A choice wins over
 /// the width until the person uses the opposite control.
@@ -172,6 +221,9 @@ pub enum PanelUser {
 }
 
 /// Unknown keys in the file are ignored.
+///
+/// A field with `serde(skip)` would be lost in [`Preferences::update`] when
+/// two windows store at once: `carried_over` compares what is in the file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -272,6 +324,12 @@ pub struct Preferences {
     /// stay hidden until the Settings window shows them again. Only the
     /// window writes it; no registry command reads or changes it.
     pub hidden_tips: std::collections::BTreeSet<String>,
+    /// How a hover card starts. Only the Settings window writes it (a UI
+    /// preference); no registry command reads or changes it. A file without
+    /// the key (0.1.0 to 0.5.0) or with a value this version does not know
+    /// gets "Short first".
+    #[serde(deserialize_with = "lenient_hover_cards")]
+    pub hover_cards: HoverCards,
     /// The mat colour on the canvas in the light theme, for every mat that
     /// has no colour of its own. White by default. Only the Settings window
     /// writes it; no registry command reads or changes it.
@@ -313,50 +371,40 @@ pub struct Preferences {
     /// [`Preferences::roll_start_gap`].
     #[serde(deserialize_with = "lenient_gap")]
     pub roll_start_gap_mm: f64,
-    /// Which hand FlatCraft writes with. Only the Settings window writes
-    /// it; no registry command reads or changes it. A file without the key
-    /// (0.1.0 to 0.4.0) or with a broken value gets the built-in one.
+    /// "Distance between objects", mm: the room between objects wherever
+    /// FlatCraft arranges them and nobody gave another one. Only the Settings
+    /// window writes it; commands read it and never change it. A file without
+    /// the key (up to 0.5.0), with a value that is no number or with one out
+    /// of [`SPACING_MM`] gets 5. Read it with
+    /// [`Preferences::object_distance`], change it with
+    /// [`Preferences::set_object_distance`].
+    #[serde(deserialize_with = "lenient_distance")]
+    pub object_distance_mm: f64,
+    /// The least distance in mm between two pieces of the cut list on one
+    /// sheet. The foot of the cut list in Jobs writes it; no registry
+    /// command changes it. `None` (a file without the key, up to 0.5.0, or
+    /// with a value that is no number): the person typed none since
+    /// [`Preferences::object_distance`] changed, so it is that one. Read it
+    /// with [`Preferences::cut_list_gap`].
+    #[serde(
+        deserialize_with = "lenient_cut_list_gap",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cut_list_gap_mm: Option<f64>,
+    /// Whether FlatCraft may turn a piece of the cut list by 90 degrees to
+    /// save room. As [`Preferences::cut_list_gap_mm`]; on in a file without
+    /// the key.
+    #[serde(deserialize_with = "lenient_on")]
+    pub cut_list_turn: bool,
+    /// The handwriting models the person added, and the one used last. Only
+    /// the window writes it; no registry command changes it. A file without
+    /// the key (0.1.0 to 0.4.0) or with a broken value gets only the
+    /// built-in one, and the one model of 0.5.0 is a list of one.
     #[serde(
         deserialize_with = "lenient_handwriting",
         skip_serializing_if = "HandwritingPrefs::is_default"
     )]
     pub handwriting: HandwritingPrefs,
-}
-
-/// The choice between the built-in handwriting model and the person's own.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HandwritingPrefs {
-    /// Their own model writes, not the built-in one.
-    pub own: bool,
-    /// The model they picked. It stays while the built-in one writes, so
-    /// they can switch back.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<OwnModel>,
-}
-
-impl HandwritingPrefs {
-    /// The own model that writes; `None` for the built-in one.
-    pub fn chosen(&self) -> Option<&OwnModel> {
-        self.model.as_ref().filter(|_| self.own)
-    }
-
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-/// A model the person picked ([`crate::handwriting::own`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwnModel {
-    /// Its file in `<config dir>/handwriting`.
-    pub file: String,
-    /// The name of the file it was made from, without the ending.
-    pub name: String,
-    /// How many of the test words could be read, of how many. 0 when it is
-    /// not known.
-    pub passed: u32,
-    pub tries: u32,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -642,6 +690,7 @@ impl Default for Preferences {
             recent_details: Vec::new(),
             panel_sections: std::collections::BTreeMap::new(),
             hidden_tips: std::collections::BTreeSet::new(),
+            hover_cards: HoverCards::default(),
             mat_color_light: flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
             mat_color_dark: flatcraft_device::DEFAULT_MAT_COLOR_DARK,
             snap: SnapPrefs::default(),
@@ -649,6 +698,9 @@ impl Default for Preferences {
             offer_save: true,
             last_save_folder: None,
             roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
+            object_distance_mm: DEFAULT_SPACING_MM,
+            cut_list_gap_mm: None,
+            cut_list_turn: true,
             handwriting: HandwritingPrefs::default(),
         }
     }
@@ -667,6 +719,31 @@ impl Preferences {
     /// [`Preferences::roll_start_gap_mm`], held inside [`ROLL_START_GAP_MM`].
     pub fn roll_start_gap(&self) -> f64 {
         held_gap(self.roll_start_gap_mm)
+    }
+
+    /// [`Preferences::object_distance_mm`], always in [`SPACING_MM`].
+    pub fn object_distance(&self) -> f64 {
+        held_distance(self.object_distance_mm)
+    }
+
+    /// The person changed the distance between objects: it counts at the cut
+    /// list and in the tool cards from now on, in place of what was typed
+    /// there before. The machines have theirs in a file of their own
+    /// ([`crate::earlier::follow_setting`]).
+    pub fn set_object_distance(&mut self, mm: f64) {
+        self.object_distance_mm = held_distance(mm);
+        self.cut_list_gap_mm = None;
+        for key in DISTANCE_CARDS {
+            self.tool_cards.remove(key);
+        }
+    }
+
+    /// [`Preferences::cut_list_gap_mm`], held inside
+    /// [`crate::cut_list::sheet::GAP_MM`], else
+    /// [`Preferences::object_distance`].
+    pub fn cut_list_gap(&self) -> f64 {
+        let typed = self.cut_list_gap_mm.filter(|mm| mm.is_finite());
+        typed.map_or_else(|| self.object_distance(), held_cut_list_gap)
     }
 
     /// Loads the preferences. A missing file gives the defaults; a broken file
@@ -753,16 +830,97 @@ impl Preferences {
         current: &Preferences,
         change: impl FnOnce(&mut Preferences),
     ) -> (Preferences, io::Result<Option<String>>) {
-        let stored = config_dir
-            .join(FILE_NAME)
-            .try_exists()
-            .unwrap_or(false)
-            .then(|| Self::read(config_dir).ok())
-            .flatten();
-        let mut fresh = stored.unwrap_or_else(|| current.clone());
+        Self::update_with(
+            config_dir,
+            current,
+            change,
+            &own::gate_to_store,
+            &Self::save,
+        )
+    }
+
+    /// [`Preferences::update`] with another way to get the gate of the
+    /// handwriting models ([`own::gate_to_store`]) and to write.
+    fn update_with(
+        config_dir: &Path,
+        current: &Preferences,
+        change: impl FnOnce(&mut Preferences),
+        gate: &dyn Fn(&Path, Duration) -> Option<File>,
+        save: &dyn Fn(&Preferences, &Path) -> io::Result<Option<String>>,
+    ) -> (Preferences, io::Result<Option<String>>) {
+        // Two that store at once would lose a hand, or bring a removed one
+        // back.
+        let mut lock = gate(config_dir, WAIT);
+        let there = || config_dir.join(FILE_NAME).try_exists().unwrap_or(false);
+        let stored = there().then(|| Self::read(config_dir).ok()).flatten();
+        let base = stored.unwrap_or_else(|| current.clone());
+        let mut fresh = base.clone();
         change(&mut fresh);
-        let written = fresh.save(config_dir);
+        if lock.is_none() && fresh.handwriting != base.handwriting {
+            lock = gate(config_dir, WAIT_FOR_HANDS);
+        }
+        let mut before = base.handwriting.clone();
+        // Without the lock another window may have stored something.
+        if there()
+            && let Ok(now) = Self::read(config_dir)
+            && now != base
+        {
+            before = now.handwriting.clone();
+            fresh = carried_over(&base, fresh, now);
+        }
+        let given_up = own::give_up(config_dir, &before, &fresh.handwriting);
+        let written = save(&fresh, config_dir);
+        match written {
+            Ok(_) if lock.is_some() => {
+                own::wanted(config_dir, fresh.handwriting.hands.iter().map(|h| &h.id));
+            }
+            // Another window may have removed one of these just now, so their
+            // marks stay: the next sweep clears those of the list. And one
+            // that swept may have cleared a mark set above.
+            Ok(_) => drop(own::give_up(config_dir, &before, &fresh.handwriting)),
+            Err(_) => own::wanted(config_dir, &given_up),
+        }
+        drop(lock);
         (fresh, written)
+    }
+}
+
+/// How long a store waits for another FlatCraft that has the lock of the
+/// handwriting models. The window stands still meanwhile, and the other one
+/// writes a small file at most.
+const WAIT: Duration = Duration::from_millis(50);
+/// The same for a change of the hands: a model may be somebody's only copy.
+const WAIT_FOR_HANDS: Duration = Duration::from_secs(2);
+
+/// What made `fresh` out of `base`, done to `now`: field by field, and hand
+/// by hand in the list of hands.
+fn carried_over(base: &Preferences, fresh: Preferences, mut now: Preferences) -> Preferences {
+    now.handwriting.merge(&fresh.handwriting, &base.handwriting);
+    let hands = now.handwriting.clone();
+    let table = |p: &Preferences| toml::Table::try_from(p);
+    let (Ok(old), Ok(new), Ok(mut to)) = (table(base), table(&fresh), table(&now)) else {
+        eprintln!("warning: cannot compare the preferences with what another FlatCraft stored");
+        return Preferences {
+            handwriting: hands,
+            ..fresh
+        };
+    };
+    for key in old.keys().chain(new.keys()) {
+        if old.get(key) != new.get(key) {
+            match new.get(key) {
+                Some(value) => to.insert(key.clone(), value.clone()),
+                None => to.remove(key),
+            };
+        }
+    }
+    let carried = Preferences::deserialize(to).unwrap_or_else(|e| {
+        eprintln!("warning: a preference another FlatCraft stored is lost: {e}");
+        fresh
+    });
+    // With the samples, which are in no file.
+    Preferences {
+        handwriting: hands,
+        ..carried
     }
 }
 
@@ -837,4 +995,238 @@ pub fn config_dir() -> PathBuf {
             );
             fallback
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fs;
+
+    use super::*;
+    use crate::handwriting::hands::{Hand, HandId};
+
+    fn hand(id: &str) -> Hand {
+        Hand {
+            id: HandId::parse(id).unwrap(),
+            name: id.into(),
+            passed: 1,
+            tries: 2,
+            sample: None,
+            letters_from: "x".into(),
+            model: None,
+        }
+    }
+
+    const ONE: &str = "111111111111";
+    const TWO: &str = "222222222222";
+
+    /// A config dir whose list has the hand `ONE`, with a model file.
+    fn with_one() -> (tempfile::TempDir, Preferences) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("handwriting")).unwrap();
+        fs::write(own::path(dir.path(), &hand(ONE).id), b"model").unwrap();
+        let mut p = Preferences::default();
+        p.handwriting.add(hand(ONE));
+        p.save(dir.path()).unwrap();
+        (dir, p)
+    }
+
+    fn mark(dir: &Path) -> bool {
+        dir.join("handwriting").join(format!("{ONE}.gone")).exists()
+    }
+
+    fn free(dir: &Path, _: Duration) -> Option<File> {
+        own::gate_to_store(dir, Duration::ZERO)
+    }
+
+    /// Another window stores this, whoever has the lock.
+    fn theirs(dir: &Path, change: impl FnOnce(&mut Preferences)) {
+        let mut p = Preferences::read(dir).unwrap();
+        change(&mut p);
+        p.save(dir).unwrap();
+    }
+
+    /// Stores `change` here, and gives what the file says then.
+    fn store(dir: &Path, p: &Preferences, change: impl FnOnce(&mut Preferences)) -> Preferences {
+        let (fresh, r) = Preferences::update_with(dir, p, change, &free, &Preferences::save);
+        r.unwrap();
+        assert_eq!(Preferences::read(dir).unwrap(), fresh);
+        fresh
+    }
+
+    /// Which times each store waits for the lock at most.
+    #[test]
+    fn only_a_change_of_the_hands_waits_long_for_the_lock() {
+        let (dir, p) = with_one();
+        let waits = |busy: bool, change: fn(&mut Preferences)| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let gate = |dir: &Path, wait: Duration| {
+                asked.borrow_mut().push(wait);
+                free(dir, wait).filter(|_| !busy)
+            };
+            Preferences::update_with(dir.path(), &p, change, &gate, &Preferences::save)
+                .1
+                .unwrap();
+            asked.into_inner()
+        };
+        let other = |p: &mut Preferences| p.auto_reload = !p.auto_reload;
+        assert_eq!(waits(false, other), [WAIT]);
+        assert_eq!(waits(true, other), [WAIT]);
+        assert_eq!(waits(false, |p| p.handwriting.add(hand(TWO))), [WAIT]);
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(TWO).id);
+        assert_eq!(waits(true, remove), [WAIT, WAIT_FOR_HANDS]);
+        assert!(WAIT <= Duration::from_millis(50));
+        assert_eq!(Preferences::read(dir.path()).unwrap(), p);
+    }
+
+    /// The other window did not get the lock and stores between the read and
+    /// the write of this one.
+    #[test]
+    fn a_setting_loses_no_hand_of_another_window() {
+        let (dir, p) = with_one();
+        let fresh = store(dir.path(), &p, |p| {
+            p.auto_reload = true;
+            theirs(dir.path(), |p| {
+                p.theme = Theme::Light;
+                p.handwriting.add(hand(TWO));
+            });
+        });
+        assert_eq!(fresh.handwriting.hands, [hand(ONE), hand(TWO)]);
+        assert!(fresh.auto_reload && fresh.theme == Theme::Light);
+    }
+
+    #[test]
+    fn a_setting_brings_no_removed_hand_back() {
+        let (dir, p) = with_one();
+        let fresh = store(dir.path(), &p, |p| {
+            p.auto_reload = true;
+            theirs(dir.path(), |p| p.handwriting.remove(&hand(ONE).id));
+        });
+        assert!(fresh.auto_reload && fresh.handwriting.hands.is_empty());
+    }
+
+    #[test]
+    fn a_new_hand_meets_what_another_window_stored() {
+        let (dir, p) = with_one();
+        let fresh = store(dir.path(), &p, |p| {
+            p.auto_reload = true;
+            p.handwriting.add(hand("333333333333"));
+            theirs(dir.path(), |p| {
+                p.theme = Theme::Light;
+                p.last_save_folder = Some("/theirs".into());
+                p.handwriting.add(hand(TWO));
+            });
+        });
+        let ids: Vec<&str> = (fresh.handwriting.hands.iter())
+            .map(|h| h.id.as_str())
+            .collect();
+        assert_eq!(ids, [ONE, TWO, "333333333333"]);
+        assert!(fresh.auto_reload && fresh.theme == Theme::Light);
+        assert_eq!(fresh.last_save_folder, Some("/theirs".into()));
+    }
+
+    /// Two windows of a new install, and the other one is first.
+    #[test]
+    fn a_file_that_came_meanwhile_stays() {
+        let (dir, _) = with_one();
+        fs::remove_file(dir.path().join(FILE_NAME)).unwrap();
+        let fresh = store(dir.path(), &Preferences::default(), |p| {
+            p.handwriting.add(hand(TWO));
+            theirs(dir.path(), |p| p.handwriting.add(hand(ONE)));
+        });
+        assert_eq!(fresh.handwriting.hands, [hand(ONE), hand(TWO)]);
+    }
+
+    /// Somebody has the lock and does not give it back.
+    #[test]
+    fn the_wait_for_the_lock_ends() {
+        let (dir, p) = with_one();
+        let held = free(dir.path(), WAIT).expect("nobody has it");
+        assert!(free(dir.path(), WAIT).is_none());
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(ONE).id);
+        let save = &Preferences::save;
+        Preferences::update_with(dir.path(), &p, remove, &free, save)
+            .1
+            .unwrap();
+        assert!(
+            Preferences::read(dir.path())
+                .unwrap()
+                .handwriting
+                .hands
+                .is_empty()
+        );
+        assert!(mark(dir.path()));
+        drop(held);
+        own::sweep(dir.path());
+        assert!(!own::path(dir.path(), &hand(ONE).id).exists());
+    }
+
+    /// A crash right after the list is stored loses no mark.
+    #[test]
+    fn a_hand_is_given_up_before_the_list_is_stored() {
+        let (dir, p) = with_one();
+        let marked = Cell::new(false);
+        let save = |p: &Preferences, dir: &Path| {
+            marked.set(mark(dir));
+            p.save(dir)
+        };
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(ONE).id);
+        Preferences::update_with(dir.path(), &p, remove, &free, &save)
+            .1
+            .unwrap();
+        assert!(marked.get() && mark(dir.path()));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_stored_gives_nothing_up() {
+        let (dir, p) = with_one();
+        let full = |_: &Preferences, dir: &Path| {
+            assert!(mark(dir));
+            Err(io::ErrorKind::StorageFull.into())
+        };
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(ONE).id);
+        let (_, r) = Preferences::update_with(dir.path(), &p, remove, &free, &full);
+        assert!(r.is_err() && !mark(dir.path()));
+        own::sweep(dir.path());
+        assert!(own::path(dir.path(), &hand(ONE).id).exists());
+    }
+
+    /// Another window removes the hand while this one, which did not get
+    /// the lock, stores a setting.
+    #[test]
+    fn a_store_without_the_lock_clears_no_mark() {
+        let (dir, p) = with_one();
+        let busy = |_: &Path, _: Duration| None;
+        let save = |p: &Preferences, dir: &Path| {
+            let r = p.save(dir);
+            theirs(dir, |p| p.handwriting.remove(&hand(ONE).id));
+            fs::write(dir.join("handwriting").join(format!("{ONE}.gone")), b"")?;
+            r
+        };
+        let other = |p: &mut Preferences| p.auto_reload = !p.auto_reload;
+        Preferences::update_with(dir.path(), &p, other, &busy, &save)
+            .1
+            .unwrap();
+        assert!(mark(dir.path()));
+    }
+
+    /// Another window clears the mark while the stored list still has the
+    /// hand.
+    #[test]
+    fn a_removal_without_the_lock_marks_once_more() {
+        let (dir, p) = with_one();
+        let busy = |_: &Path, _: Duration| None;
+        let save = |p: &Preferences, dir: &Path| {
+            own::sweep(dir);
+            assert!(!mark(dir), "the sweep cleared it");
+            p.save(dir)
+        };
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(ONE).id);
+        Preferences::update_with(dir.path(), &p, remove, &busy, &save)
+            .1
+            .unwrap();
+        assert!(mark(dir.path()));
+        own::sweep(dir.path());
+        assert!(!own::path(dir.path(), &hand(ONE).id).exists());
+    }
 }

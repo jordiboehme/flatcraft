@@ -41,7 +41,7 @@ pub const MENU_ITEM: &str = "Pick what stays...";
 macro_rules! hint {
     ($key:literal) => {
         concat!(
-            "Not sure which Keep mode you need? Point at the part that stays after cutting, right on the mat, and the mat shows what stays and what goes. One click sets Keep: the shape gives Pieces, the sheet around it gives Stencil. Shift-click or ",
+            "Sets Keep for you: point at the part that stays after cutting, and the mat shows what stays and what goes.\nOne click sets it: the shape gives Pieces, the sheet around it gives Stencil. Shift-click or ",
             $key,
             "-click keeps the shape and the sheet: Both. Esc leaves everything as it was."
         )
@@ -66,7 +66,7 @@ pub const POINT_AND_CLICK: &str = "Point at the part that stays and click.";
 pub const NO_PLAN: &str =
     "Picking needs a job that can be planned. The Prepare workspace says what to fix.";
 /// The card of Cancel.
-pub const CANCEL_HINT: &str = "Leave Keep as it was. Esc does the same.";
+pub const CANCEL_HINT: &str = "Leaves Keep as it was. Esc does the same.";
 /// The bar after "the sheet is waste" when another object on the mat
 /// keeps the shared sheet (Stencil or Both).
 pub const SHEET_KEPT_ELSEWHERE: &str =

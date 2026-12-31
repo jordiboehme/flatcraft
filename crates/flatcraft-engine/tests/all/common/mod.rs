@@ -295,6 +295,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "arrange.auto"
         | "object.place_beside"
         | "arrange.side_by_side"
+        | "cut_list.add"
         | "group.auto_arrange" => serde_json::json!({ "ids": [id] }),
         "job.save_file" => serde_json::json!({ "ids": [id], "path": "/nowhere/fox.plt" }),
         "object.reorder" => serde_json::json!({ "ids": [id], "to": "front" }),

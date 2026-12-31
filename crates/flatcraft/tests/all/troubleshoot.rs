@@ -105,11 +105,11 @@ fn force_plus_two_changes_the_job_once_and_undo_takes_it_back() {
     h.get_by_role_and_label(Role::Button, "Force +2").click();
     h.run_plan();
     assert_eq!(undo_len(&s), before + 1, "one undo step");
-    assert_eq!(job_force(&s), Some(12));
+    assert_eq!(job_force(&s), Some(17));
     // The window ran the engine's fix, with its args.
     assert_eq!(fix.command, "job.set_overrides");
     let step = s.lock().unwrap().doc().document.active_step().0;
-    assert_eq!(fix.args, json!({ "force": 12, "step": step }));
+    assert_eq!(fix.args, json!({ "force": 17, "step": step }));
     // The material stays.
     let material = {
         let s = s.lock().unwrap();
@@ -118,7 +118,7 @@ fn force_plus_two_changes_the_job_once_and_undo_takes_it_back() {
         step.material_id = "copy-paper".into();
         s.resolve_step(doc, &step).unwrap()
     };
-    assert_eq!(material.force, 10);
+    assert_eq!(material.force, 15);
     // The list says the new force.
     h.get_by_label(
         &engine_list(&s, Symptom::NotThrough)
@@ -352,7 +352,7 @@ fn the_last_good_cut_shows_with_its_day() {
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
-    h.get_by_label("Last good cut with this material: force 14, 2 passes, speed 5.");
+    h.get_by_label("Last good cut with this material: force 14, 2 passes, speed 10.");
     let e = &cutlog::read(dir.path()).entries[0];
     h.get_by_label(&format!("Cut on {}", flatcraft::ui::outcome::day(&e.date)));
     // The worked rating made these values "Your setting": the job already
@@ -370,7 +370,7 @@ fn the_last_good_cut_shows_with_its_day() {
         let doc = &g.doc().document;
         let m = g.resolve_step(doc, doc.job.primary()).unwrap();
         assert_eq!(m.source, flatcraft_materials::ValueSource::Setting);
-        assert_eq!((m.speed, m.force, m.passes), (5, 14, 2));
+        assert_eq!((m.speed, m.force, m.passes), (10, 14, 2));
     }
 
     // Another force by hand: the button puts the last good cut back.
@@ -390,7 +390,7 @@ fn the_last_good_cut_shows_with_its_day() {
     let step = s.lock().unwrap().doc().document.job.primary().clone();
     assert_eq!(
         (step.speed, step.force, step.passes),
-        (Some(5), Some(14), Some(2))
+        (Some(10), Some(14), Some(2))
     );
 }
 

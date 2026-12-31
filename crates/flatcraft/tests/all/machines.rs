@@ -57,6 +57,7 @@ fn stored_one(dir: &Path, id: &MachineId) -> Machine {
 }
 
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.query_all_by_label_contains(text).next().is_some()
 }
 

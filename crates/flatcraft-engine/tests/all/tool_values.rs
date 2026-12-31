@@ -156,7 +156,7 @@ fn a_new_blade_keeps_its_guess_with_values_of_the_step() {
     s.doc_mut().document.job.steps[0].blade_setting = Some(4);
     set(&mut s, json!({ "passes": 2 }));
     let got = cuts(&s);
-    assert_eq!((got.force, got.passes), (10, 2));
+    assert_eq!((got.force, got.passes), (15, 2));
     assert_eq!(got.source, ValueSource::Suggestion);
     assert_eq!(got.note.as_deref(), Some(OTHER_BLADE_GUESS));
 }
@@ -205,7 +205,7 @@ fn a_blade_of_the_same_angle_lends_its_cuts() {
         let got = with(&s, &m, &new);
         assert_eq!(
             (got.speed, got.force, got.source),
-            (5, 14, ValueSource::Suggestion),
+            (10, 14, ValueSource::Suggestion),
             "{removed}"
         );
         assert_eq!(got.note.as_deref(), Some(SAME_60));
@@ -246,7 +246,7 @@ fn a_rating_without_a_setting_is_lent_too() {
     cut(&mut s, &old, 14, Through::No);
     let got = with(&s, &m, &new);
     assert_eq!(got.force, with(&s, &m, &old).force);
-    assert!(got.force > 10, "{}", got.force);
+    assert!(got.force > 15, "{}", got.force);
     assert_eq!(got.note.as_deref(), Some(SAME_60));
 }
 
@@ -289,7 +289,7 @@ fn an_entry_without_an_angle_has_that_of_its_blade() {
     assert_eq!((got.force, got.note.as_deref()), (14, Some(SAME_60)));
     assert_eq!(got.blade_depth, None, "the cap is one of the ratchet blade");
     let seventy = add_blade(&mut s, &m, 70.0, "70");
-    assert_eq!(with(&s, &m, &seventy).force, 10);
+    assert_eq!(with(&s, &m, &seventy).force, 15);
 }
 
 #[test]
@@ -304,13 +304,13 @@ fn ratings_with_an_own_blade_count_for_it() {
         let lines = job_card_lines(s, &step, &preset, Some(&m));
         lines.suggestion.unwrap().force
     };
-    assert_eq!(suggested(&s), 10);
+    assert_eq!(suggested(&s), 15);
     let entry = cut(&mut s, &sixty, 14, Through::Yes);
     assert_eq!(entry.steps[0].blade.as_deref(), Some(&*sixty));
     for s in [&s, &again(&d)] {
-        assert!(suggested(s) > 10, "{}", suggested(s));
+        assert!(suggested(s) < 15, "{}", suggested(s));
         assert_eq!(with(s, &m, &sixty).force, 14);
-        assert_eq!(with(s, &m, RATCHET).force, 10);
+        assert_eq!(with(s, &m, RATCHET).force, 15);
         let log = s.cut_log();
         assert_eq!(log.records()[0].record.blade, sixty);
     }
@@ -397,19 +397,19 @@ fn a_corrected_angle_counts_for_every_cut_of_the_blade() {
     let sixty = add_blade(&mut s, &m, 60.0, "60");
     let forty = add_blade(&mut s, &m, 45.0, "45");
     let forces = |s: &Session| [&sixty, &forty].map(|b| with(s, &m, b).force);
-    assert_eq!(forces(&s), [14, 10]);
+    assert_eq!(forces(&s), [14, 15]);
     write_line(&d, &angle_line(&m, &old, 45.0));
-    assert_eq!(forces(&s), [14, 10], "the list has the blade");
+    assert_eq!(forces(&s), [14, 15], "the list has the blade");
     // What the list says when the blade goes is the last line.
     s.remove_tool(&m, &old).unwrap();
-    assert_eq!(forces(&s), [14, 10]);
+    assert_eq!(forces(&s), [14, 15]);
     write_line(&d, &angle_line(&m, &old, 45.0));
-    assert_eq!(forces(&s), [10, 14]);
+    assert_eq!(forces(&s), [15, 14]);
     // Another machine's blade of that name is another blade.
     write_line(&d, &angle_line(&MachineId("other".into()), &old, 60.0));
-    assert_eq!(forces(&s), [10, 14]);
+    assert_eq!(forces(&s), [15, 14]);
     write_line(&d, &angle_line(&m, &old, 60.0));
-    assert_eq!(forces(&s), [14, 10]);
+    assert_eq!(forces(&s), [14, 15]);
     assert!(s.cut_log().diagnostics.is_empty());
 }
 
@@ -465,7 +465,7 @@ fn a_saved_setting_belongs_to_the_blade_of_the_step() {
         .unwrap();
     assert_eq!(with(&s, &m, &sixty).source, ValueSource::Setting);
     assert_eq!(with(&s, &m, &sixty).force, 17);
-    assert_eq!(with(&s, &m, RATCHET).force, 10);
+    assert_eq!(with(&s, &m, RATCHET).force, 15);
     assert_eq!(angle_lines(&d), [angle_line(&m, &sixty, 60.0)]);
 }
 
@@ -520,14 +520,14 @@ fn two_steps_two_blades_two_suggestions() {
     for _ in 0..2 {
         let doc = &s.doc().document;
         let force = |i: usize| s.resolve_step(doc, &doc.job.steps[i]).unwrap().force;
-        assert_eq!([force(0), force(1)], [10, 14]);
+        assert_eq!([force(0), force(1)], [15, 14]);
     }
     let machine = s.machines.get(&m).unwrap().clone();
     let job = freeze(&s, s.doc().id(), &machine, None, None).unwrap();
     let got: Vec<_> = (job.steps.iter())
         .map(|x| (x.blade.as_deref(), x.force))
         .collect();
-    assert_eq!(got, [(Some(RATCHET), 10), (Some(&*sixty), 14)]);
+    assert_eq!(got, [(Some(RATCHET), 15), (Some(&*sixty), 14)]);
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn a_blade_of_another_computer() {
         ..ToolLike::default()
     });
     assert_eq!(cuts(&s), with(&s, &m, &sixty));
-    assert_eq!([cuts(&s).force, with(&s, &m, RATCHET).force], [14, 10]);
+    assert_eq!([cuts(&s).force, with(&s, &m, RATCHET).force], [14, 15]);
     let preset = s.profiles.plotter(GPGL).unwrap();
     assert_eq!(s.tool_of(first(&s), &preset, Some(&m)).offset_mm, Some(0.4));
 }
@@ -629,7 +629,7 @@ fn a_blade_with_a_cap_borrows_nothing_without_a_cap_setting() {
     };
     let new = s.add_tool(&m, new, Some(60.0)).unwrap();
     let before = with(&s, &m, RATCHET);
-    assert_eq!((before.force, before.blade_depth), (10, Some(2)));
+    assert_eq!((before.force, before.blade_depth), (15, Some(2)));
     cut(&mut s, &new, 17, Through::No);
     cut(&mut s, &new, 20, Through::Yes);
     assert_eq!(with(&s, &m, RATCHET), before);
@@ -773,7 +773,7 @@ fn another_machine_never_lends_its_cuts() {
     let got = with(&s, &m, &ours);
     assert_eq!(
         (got.force, got.note.as_deref()),
-        (10, Some(OTHER_BLADE_GUESS))
+        (15, Some(OTHER_BLADE_GUESS))
     );
 }
 
@@ -954,7 +954,7 @@ fn the_last_good_cut_of_another_blade_has_no_fix() {
         let item = items.iter().find(|i| i["check"] == "last_good").unwrap();
         (got["last_good"].clone(), item.clone())
     };
-    let values = "Last good cut with this material: force 25, 1 pass, speed 5.";
+    let values = "Last good cut with this material: force 25, 1 pass, speed 10.";
 
     pick(&mut s, 0, &sixty);
     let (good, item) = ask(&mut s);
@@ -972,7 +972,7 @@ fn the_last_good_cut_of_another_blade_has_no_fix() {
     assert_eq!(item["message"], message);
 
     // The same values as the step has now are none of its blade either.
-    set(&mut s, json!({ "speed": 5, "force": 25, "passes": 1 }));
+    set(&mut s, json!({ "speed": 10, "force": 25, "passes": 1 }));
     assert_eq!(ask(&mut s).1["blocked"][0]["reason"], why);
     set(&mut s, json!({ "clear": true, "force": 9 }));
 

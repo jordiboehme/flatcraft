@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 55] = [
+const ALL: [Item; 56] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -205,6 +205,7 @@ const ALL: [Item; 55] = [
     Item::RevealSource,
     Item::CopySourcePath,
     Item::UnlinkFile,
+    Item::PutOnCutList,
     Item::ExportSelected,
     Item::CutToClipboard,
     Item::CopyToClipboard,
@@ -431,6 +432,7 @@ fn the_menu_of_one_object() {
             PickKeep,
             LineStyle,
             Rename,
+            PutOnCutList,
             ExportSelected,
             CutToClipboard,
             CopyToClipboard,
@@ -527,6 +529,7 @@ fn the_menu_of_two_objects() {
             PickKeep,
             LineStyle,
             Rename,
+            PutOnCutList,
             ExportSelected,
             CutToClipboard,
             CopyToClipboard,
@@ -1493,7 +1496,7 @@ fn the_object_menu_fits_a_900_pt_window_with_a_row_to_spare() {
     h.run_plan();
     h.run_plan();
     h.get_by_label(flatcraft::ui::clipboard::NOTHING_ANYWHERE);
-    h.get_by_label(cm::PASTE_SPECIAL_CARD);
+    h.get_by_label(&flatcraft::ui::groups::full(cm::PASTE_SPECIAL_CARD));
     // The Source file rows keep their own cards.
     click_item(&mut h, SourceFile);
     let at = h.get_by_label(&name(Reload)).rect().center();
@@ -1533,4 +1536,74 @@ fn source_file_is_dimmed_with_a_reason_when_none_of_its_rows_applies() {
             .concat()
             .contains(&SourceFile)
     );
+}
+
+/// A drawing from a file has the longest menu of all: it still fits.
+#[test]
+fn the_menu_of_a_linked_drawing_fits_a_900_pt_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("square.svg");
+    write_square(&path, 50.0);
+    let id = import_file(&s, &path);
+    exec(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 120.0, "y_mm": 20.0 }),
+    );
+    let mut h = harness(&dir, s, false);
+    to_layout(&mut h);
+    let view = known_view(&mut h);
+    right_click(&mut h, at_mm(&view, 145.0, 45.0));
+    let items = shown(&h);
+    assert!(items.contains(&SourceFile), "{items:?}");
+    assert!(items.contains(&ConvertToPaths), "{items:?}");
+    let menu = h.get_by_role(Role::Menu);
+    let window = h.ctx.content_rect();
+    for item in [Duplicate, Delete] {
+        let row = menu.get_by_label(&name(item)).rect();
+        assert!(window.contains_rect(row), "{item:?} {row:?} in {window:?}");
+    }
+}
+
+/// Two pages of one PDF are two designs: there is nothing to link.
+#[test]
+fn two_pages_of_one_pdf_are_not_offered_as_copies() {
+    use flatcraft_core::document::{Document, JobSettings, Source};
+    let mut r = rig(1);
+    let pdf: std::sync::Arc<[u8]> = flatcraft_import::pdf::testing::pages_pdf(
+        &[
+            ("/MediaBox [0 0 200 200]", b"20 20 50 30 re S"),
+            ("/MediaBox [0 0 200 200]", b"20 20 80 30 re S"),
+        ],
+        &[],
+    )
+    .into();
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
+    for page in [0, 1, 1] {
+        let source = Source::Pdf {
+            name: "s.pdf".into(),
+            bytes: pdf.clone(),
+            page,
+            real_size: false,
+        };
+        doc.add(format!("page {page}"), source, vec![]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.flatcraft");
+    flatcraft_core::project::save(&doc, &path).unwrap();
+    r.s.lock()
+        .unwrap()
+        .execute("project.open", json!({ "path": path }), Origin::User)
+        .unwrap();
+    r.h.run_plan();
+    let ids: Vec<u64> = doc.objects.iter().map(|o| o.id.0).collect();
+    let snap = snapshot(&mut r.h);
+    let offered = |ids: &[u64]| {
+        flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, ids)
+            .concat()
+            .contains(&LinkCopies)
+    };
+    assert!(!offered(&ids[..2]));
+    assert!(offered(&ids[1..]));
 }

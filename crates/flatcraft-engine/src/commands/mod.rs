@@ -7,11 +7,14 @@ pub mod bridge;
 pub mod check;
 pub mod clipboard;
 pub mod colours;
+pub mod cut_list;
 pub mod debug;
+pub mod earlier;
 pub mod edit;
 pub mod export;
 pub mod group;
 pub mod handwriting;
+pub mod import;
 pub mod job;
 pub mod jobs;
 pub mod journal;
@@ -549,8 +552,7 @@ pub fn placed_frame(o: &Object) -> Option<Rect> {
 /// window's preview builds it from its cached shape, so both get the
 /// same numbers to the last bit.
 pub fn arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
-    let mut at_origin = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
-    at_origin.frame = o.frame;
+    let mut at_origin = crate::line_styles::shape_of(o);
     at_origin.transform.center_mm = Point::ORIGIN;
     centred_arrange_bounds(&at_origin, knife).map(|b| b + o.transform.center_mm.to_vec2())
 }
@@ -576,8 +578,7 @@ pub fn centred_turned_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
 /// Auto-arrange group reads the own angle of a unit it turned with
 /// `-AUTO_TURN_DEG`.
 pub fn centred_arrange_bounds_turned(o: &Object, knife: Knife, deg: f64) -> Option<Rect> {
-    let mut turned = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
-    turned.frame = o.frame;
+    let mut turned = crate::line_styles::shape_of(o);
     turned.transform.center_mm = Point::ORIGIN;
     turned.transform.rotation_deg = normalize_deg(o.transform.rotation_deg + deg);
     centred_arrange_bounds(&turned, knife)

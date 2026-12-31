@@ -39,7 +39,7 @@ use flatcraft_core::fsio;
 use flatcraft_core::project;
 use serde::{Deserialize, Serialize};
 
-use crate::session::Session;
+use crate::session::{DocState, Session};
 
 /// The folder in the config dir that holds the process folders.
 pub const DIR: &str = "recovery";
@@ -197,12 +197,25 @@ pub struct Pending {
 
 /// A copy of every dirty document whose revision is not the one in
 /// `written` (doc id to the revision of its last copy). Cheap: the
-/// document's shapes and sources are shared `Arc`s.
+/// document's shapes and sources are shared `Arc`s. None of a document whose
+/// groups by shape wait for the end of a run of moves: they do not lie where
+/// they belong. Its copy comes later ([`Session::is_moving`]).
 pub fn copies(s: &Session, written: &HashMap<u64, u64>, now_unix_s: u64) -> Vec<Pending> {
+    let is_new = |st: &DocState| written.get(&st.id()) != Some(&st.revision());
+    copies_of(s, now_unix_s, |st| !st.waits() && is_new(st))
+}
+
+/// A copy of every dirty document that `wanted` says.
+fn copies_of(s: &Session, now_unix_s: u64, wanted: impl Fn(&DocState) -> bool) -> Vec<Pending> {
     s.docs
         .iter()
-        .filter(|st| st.dirty && written.get(&st.id()) != Some(&st.revision()))
-        .map(|st| Pending {
+        .filter(|st| st.dirty && wanted(st))
+        .map(|st| {
+            let mut document = st.document.clone();
+            s.names(st.id()).put_into(&mut document);
+            (st, document)
+        })
+        .map(|(st, document)| Pending {
             doc_id: st.id(),
             revision: st.revision(),
             entry: Entry {
@@ -214,7 +227,7 @@ pub fn copies(s: &Session, written: &HashMap<u64, u64>, now_unix_s: u64) -> Vec<
                 saved_unix_s: now_unix_s,
                 objects: st.document.objects.len(),
             },
-            document: st.document.clone(),
+            document,
         })
         .collect()
 }
@@ -630,7 +643,8 @@ pub fn flush(session: &Mutex<Session>, dir: &Path, now_unix_s: u64) -> usize {
                 Err(MutexTryLockError::Poisoned(p)) => p.into_inner(),
                 Err(MutexTryLockError::WouldBlock) => return 0,
             };
-            copies(&s, &HashMap::new(), now_unix_s)
+            // Also what waits, as it is: arranging it here could panic again.
+            copies_of(&s, now_unix_s, |_| true)
         };
         pending.iter().filter(|p| p.write(dir).is_ok()).count()
     }))

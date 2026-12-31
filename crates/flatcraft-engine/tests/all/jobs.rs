@@ -18,8 +18,8 @@ use flatcraft_device::{
 use flatcraft_engine::cutlog::{self, JobEnd, Target};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::{
-    Change, ChangeKind, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState,
-    TransportFactory, freeze, snapshot_of,
+    Change, ChangeKind, CheckReason, FrozenJob, JobId, JobRunner, JobState, Joined, Payload,
+    StepState, TransportFactory, freeze, snapshot_of,
 };
 use flatcraft_engine::machines::{EjectReason, Machine, MachineId, Machines};
 use flatcraft_engine::prefs::Preferences;
@@ -816,6 +816,7 @@ fn a_failed_plan_fails_the_job_and_sends_nothing() {
         "empty".into(),
         machine.id.clone(),
         Origin::User,
+        Joined::default(),
         Box::new(move || freeze(&snap, doc, &m, None, None)),
     );
     b.wait_state(id, "failed", |s| matches!(s, JobState::Failed(_)));
@@ -844,6 +845,7 @@ fn the_job_sends_the_revision_seen_at_the_click() {
         "click".into(),
         machine.id.clone(),
         Origin::User,
+        Joined::default(),
         Box::new(move || freeze(&snap, doc, &m, None, None)),
     );
     b.wait_done(id);
@@ -1069,6 +1071,7 @@ fn a_preparing_job_keeps_the_origin_of_the_click() {
         "agent".into(),
         machine.id.clone(),
         Origin::Agent,
+        Joined::default(),
         Box::new(move || freeze(&snap, doc, &m, None, None)),
     );
     b.wait_done(id);
@@ -2292,6 +2295,7 @@ fn every_job_gets_its_own_entry_id() {
         "later".into(),
         b.machine("File Output").id,
         Origin::User,
+        Joined::default(),
         Box::new(|| Err(CommandError::Failed("no".into()))),
     );
     let ids: Vec<String> = [a, c, preparing]
@@ -2326,6 +2330,7 @@ fn a_job_whose_prepare_failed_writes_no_entry() {
         "later".into(),
         b.machine("File Output").id,
         Origin::User,
+        Joined::default(),
         Box::new(|| Err(CommandError::Failed("no".into()))),
     );
     let view = b.s.jobs.wait_finished(id).unwrap();

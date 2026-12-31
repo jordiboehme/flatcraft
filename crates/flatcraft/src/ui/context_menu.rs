@@ -91,6 +91,8 @@ pub enum Item {
     UnlinkFile,
     /// Export the objects' cut shapes (the Export dialog on the selection).
     ExportSelected,
+    /// A copy of the objects goes on the cut list in Jobs, as one design.
+    PutOnCutList,
     /// Cut to the clipboard; the menu says plain "Cut" next to Copy and
     /// Paste, as the Edit menu does.
     CutToClipboard,
@@ -216,6 +218,7 @@ impl Item {
             Item::UnlinkFile => "Unlink file",
             Item::SelectAll => "Select all",
             Item::ExportSelected => "Export selected...",
+            Item::PutOnCutList => super::put_on_list::ITEM,
             Item::PasteAs => super::sysclip::PASTE_AS,
             Item::PasteKind(k) => super::sysclip::kind_label(k),
             Item::PasteSpecial => PASTE_SPECIAL,
@@ -245,27 +248,27 @@ impl Item {
         }
         match self {
             Item::LinkCopies => {
-                "Make these copies of one design linked: they share the source, the cut options, the keep mode and the scale. Each keeps its own place."
+                "Makes these copies of one design linked: they share the source, the cut options, the keep mode and the scale. Each keeps its own place."
             }
             Item::UnlinkCopies => {
-                "Make these objects independent again, so you can change one without the others."
+                "Makes these objects independent again, so you can change one without the others."
             }
             Item::Align => {
-                "Line up the objects with each other or with the cutting area, the part of the mat the blade can reach."
+                "Lines up the objects with each other or with the cutting area, the part of the mat the blade can reach."
             }
             Item::Distribute => {
                 "Equal gaps between 3 or more objects. The two outer objects stay where they are."
             }
-            Item::Hide => "Hide the objects on the canvas. Hidden objects are not cut.",
-            Item::Show => "Show the hidden objects again, so they are cut.",
+            Item::Hide => "Hides the objects on the canvas. Hidden objects are not cut.",
+            Item::Show => "Shows the hidden objects again, so they are cut.",
             Item::SkipCutting => {
-                "Keep the objects on the mat but leave them out of the job, for example a print you only trace around."
+                "Keeps the objects on the mat but leaves them out of the job, for example a print you only trace around."
             }
-            Item::CutAgain => "Take these objects back into the job with the rest.",
+            Item::CutAgain => "Takes these objects back into the job with the rest.",
             Item::PickKeep => super::keep_pick::HINT,
-            Item::Rename => "Give the object a name you will recognise in the Objects panel.",
-            Item::TraceAgain => "Trace the picture again with other settings.",
-            Item::Reload => "Read the linked file again after you changed it in another app.",
+            Item::Rename => "Gives the object a name you will recognise in the Objects panel.",
+            Item::TraceAgain => "Traces the picture again with other settings.",
+            Item::Reload => "Reads the linked file again after you changed it in another app.",
             Item::Reconnect => "The linked file moved or is gone. Show FlatCraft where it is now.",
             Item::RevealSource => {
                 "Opens the folder of the design file this object was imported from, with the file selected."
@@ -274,10 +277,11 @@ impl Item {
                 "Copies the full path of the design file this object was imported from."
             }
             Item::UnlinkFile => {
-                "Forget the file these objects were imported from. The objects stay as they are; FlatCraft no longer watches the file or reads it again. One step to undo."
+                "Forgets the file these objects were imported from. FlatCraft no longer watches it or reads it again.\nThe objects stay as they are. One step to undo."
             }
-            Item::SelectAll => "Select every visible object on the mat.",
+            Item::SelectAll => "Selects every visible object on the mat.",
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
+            Item::PutOnCutList => super::put_on_list::SELECTED_CARD,
             Item::PasteAs => super::sysclip::PASTE_AS_CARD,
             Item::PasteKind(k) => super::sysclip::kind_card(k),
             Item::PasteSpecial => PASTE_SPECIAL_CARD,
@@ -372,6 +376,7 @@ impl Item {
                 .is_empty()
                 .then_some(NO_FILE_TO_UNLINK),
             Item::ExportSelected => super::export_dialog::selected_why(snap, ids),
+            Item::PutOnCutList => super::put_on_list::why(snap, Some(ids)),
             Item::PickKeep => super::keep_pick::why_not(snap, ids),
             // With the point of a canvas right-click it waits for what
             // Paste waits for.
@@ -432,12 +437,12 @@ const CUT: &str = "Cut";
 /// The submenu of the object menu with Paste in place and the kinds of
 /// "Paste as...".
 pub const PASTE_SPECIAL: &str = "Paste special";
-pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the objects were, or as one kind of thing from the clipboard, like the PDF instead of the SVG, or the words without their font.";
+pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the objects were, or as one kind of thing from the clipboard.\nLike the PDF instead of the SVG, or the words without their font.";
 
 /// The submenu of the object menu with the rotate and mirror rows, as
 /// Object > Transform in the menu bar.
 pub const TRANSFORM: &str = "Transform";
-pub const TRANSFORM_CARD: &str = "Turn the objects a quarter turn either way, or flip them like a pancake, left to right or top to bottom.";
+pub const TRANSFORM_CARD: &str = "Turns the objects a quarter turn either way, or flips them like a pancake, left to right or top to bottom.";
 
 /// The rows of [`Item::Transform`], in order.
 pub const TRANSFORM_ROWS: [Item; 4] = [
@@ -450,7 +455,7 @@ pub const TRANSFORM_ROWS: [Item; 4] = [
 /// The submenu of the object menu with the stacking order rows.
 pub const ORDER: &str = "Order";
 pub const ORDER_CARD: &str =
-    "Move the objects in front of or behind the others, one step at a time or all the way.";
+    "Moves the objects in front of or behind the others, one step at a time or all the way.";
 
 /// The submenu of the object menu with the rows about the linked file.
 pub const SOURCE_FILE: &str = "Source file";
@@ -459,24 +464,24 @@ pub const SOURCE_FILE_CARD: &str = "The file these objects were imported from: r
 /// The submenu of the object menu with Move to step and Project into
 /// step.
 pub const STEP: &str = "Step";
-pub const STEP_CARD: &str = "Steps are cut one after the other, each with its own tool, material and settings, like layers. Move the objects into another step, or put a live copy of them there.";
+pub const STEP_CARD: &str = "Moves the objects into another step, or puts a live copy of them there.\nSteps are cut one after the other, each with its own tool, material and settings, like layers.";
 /// The submenu of the other steps that moves the objects.
 pub const MOVE_TO_STEP: &str = "Move to step";
-pub const MOVE_TO_STEP_CARD: &str = "Moves the objects into another step, so they are cut with that step's tool, material and settings. Use it when a part needs the pen, or a deeper cut after a pause.";
+pub const MOVE_TO_STEP_CARD: &str = "Moves the objects into another step, so they are cut with that step's tool, material and settings.\nUse it when a part needs the pen, or a deeper cut after a pause.";
 /// The submenu of the other steps that projects the objects.
 pub const PROJECT_INTO_STEP: &str = "Project into step";
-pub const PROJECT_INTO_STEP_CARD: &str = "Puts a live copy of the objects into another step. The copy follows its original when it moves, turns or changes shape. Use it when one shape is needed twice, like a sticker: kiss cut the art first, then cut around it deeper.";
+pub const PROJECT_INTO_STEP_CARD: &str = "Puts a live copy of the objects into another step. The copy follows its original when it moves, turns or changes shape.\nUse it when one shape is needed twice, like a sticker: kiss cut the art first, then cut around it deeper.";
 /// The row of both submenus that makes a new step.
 pub const NEW_STEP: &str = "New step";
-pub const NEW_STEP_MOVE_CARD: &str = "Adds a step after the active one, makes it active and moves the objects into it. The new step starts with the active step's material and settings.";
-pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes it active and puts a live copy of the objects into it. The originals stay where they are.";
+pub const NEW_STEP_MOVE_CARD: &str = "Adds a step after the active one, makes it active and moves the objects into it.\nThe new step starts with the active step's material and settings.";
+pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes it active and puts a live copy of the objects into it.\nThe originals stay where they are.";
 /// The card of a step row of Move to step.
 pub const MOVE_TO_CARD: &str = "Moves the objects into this step. They are cut with its tool, material and settings, in its turn.";
 /// The card of a step row of Project into step.
 pub const PROJECT_INTO_CARD: &str = "Puts a live copy of the objects into this step. The copy follows its original; its cut settings are its own.";
 /// The row of the Step submenu that makes projections plain objects.
 pub const DETACH_PROJECTION: &str = "Detach from original";
-pub const DETACH_PROJECTION_CARD: &str = "Makes the selected projections plain objects. They keep their shape, place and settings, but no longer follow their original. Use it when the copy in this step should go its own way. One step to undo.";
+pub const DETACH_PROJECTION_CARD: &str = "Makes the selected projections plain objects. They keep their shape, place and settings, but no longer follow their original.\nUse it when the copy in this step should go its own way. One step to undo.";
 /// Why Detach from original is dimmed.
 pub const NO_PROJECTION: &str = "None of the selected objects is a projection. Select a projection (the one with the link mark in the Objects list) first.";
 
@@ -653,9 +658,11 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         // Listed for drawings too, dimmed: a text may be picked next.
         Item::ConvertToPaths,
     ];
-    // A picture never has colours to split: left out, so its menu, the
-    // longest one, still fits a small window.
-    if !objs.iter().all(|o| o.raster()) {
+    // A picture never has colours to split and is no text or basic shape:
+    // both left out, so its menu, the longest one, still fits a small window.
+    if objs.iter().all(|o| o.raster()) {
+        g.retain(|i| *i != Item::ConvertToPaths);
+    } else {
         g.insert(5, Item::SplitByColour);
     }
     let all_one_group =
@@ -716,7 +723,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     }
     groups.push(g);
 
-    groups.push(vec![Item::ExportSelected]);
+    groups.push(vec![Item::PutOnCutList, Item::ExportSelected]);
     groups.push(vec![
         Item::CutToClipboard,
         Item::CopyToClipboard,
@@ -1119,6 +1126,10 @@ pub fn run_item(
             ));
         }
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
+        Item::PutOnCutList => actions.push(Action::PutOnCutList {
+            doc_id,
+            only: Some(ids.to_vec()),
+        }),
         // As the keys: other apps get the objects too.
         Item::CutToClipboard | Item::CopyToClipboard => actions.push(Action::CopyOut {
             doc_id,

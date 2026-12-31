@@ -17,6 +17,12 @@
 //! and the bytes pass the safety check of their language again. The hashes
 //! find damage, not intent.
 //!
+//! Beside it lies `recent-jobs/<entry id>.fcdesign`, the design the job was
+//! frozen from, in the format of an entry of the cut list
+//! ([`crate::cut_list::store`]). [`design_head`] and [`design`] read it. It
+//! is a file of its own because 0.5.0 calls a job file with an extra part
+//! damaged.
+//!
 //! [`sweep`] deletes the files of the jobs Recent does not show any more
 //! and [`remove`] those of the jobs the person takes out of the journal.
 //! The files stay on this computer: no report and no reply to an agent
@@ -36,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flatcraft_core::document::{CutMode, Mirror, ObjectId, Step, Tool};
+use flatcraft_core::document::{CutMode, Document, Mirror, ObjectId, Step, Tool};
 use flatcraft_core::geometry::{CutPath, Join, Paint};
 use flatcraft_device::fsio;
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
@@ -51,10 +57,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use zip::ZipArchive;
 
 use super::state::{
-    Bounds, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan, ToolLine,
+    Bounds, Design, DesignSlot, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan,
+    ToolLine,
 };
 use crate::commands::sources::sha256_hex;
 use crate::commands::steps::MAX_NOTE_CHARS;
+use crate::cut_list::sheet::MAX_PIECES;
+use crate::cut_list::{CutDesign, Entry, EntryId, fits, store, take};
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::line_styles::CutAs;
 use crate::machines::MachineId;
@@ -108,7 +117,7 @@ const MAX_ESTIMATE_S: f64 = 1e7;
 /// Passes and laps. The presets allow 20.
 const MAX_PASSES: u32 = 1000;
 /// The longest entry id. The log's own ids are about 20 characters.
-const MAX_ID: usize = 128;
+pub(crate) const MAX_ID: usize = 128;
 /// How old a file without an entry in the log gets before [`sweep`]
 /// deletes it. A job's entry is written first, but a sweep can read the
 /// log before that and see the file after it. A temp file of a write that
@@ -118,13 +127,17 @@ const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 /// Where the job of the log entry `entry_id` is kept; `None` for an id
 /// that is no plain name (the log is a file anybody can edit).
 pub fn path(config_dir: &Path, entry_id: &str) -> Option<PathBuf> {
-    let plain = !entry_id.is_empty()
+    plain_id(entry_id).then(|| config_dir.join(DIR).join(format!("{entry_id}.{EXTENSION}")))
+}
+
+/// Whether an entry id can be a part of a file's name.
+pub(crate) fn plain_id(entry_id: &str) -> bool {
+    !entry_id.is_empty()
         && entry_id.len() <= MAX_ID
         && !entry_id.starts_with('.')
         && entry_id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-    plain.then(|| config_dir.join(DIR).join(format!("{entry_id}.{EXTENSION}")))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Why there is no job to run again.
@@ -178,7 +191,7 @@ impl From<io::Error> for WriteError {
     }
 }
 
-fn unfit(why: &'static str) -> WriteError {
+pub(crate) fn unfit(why: &'static str) -> WriteError {
     WriteError::Io(io::Error::new(io::ErrorKind::InvalidInput, why))
 }
 
@@ -257,6 +270,10 @@ struct JobFile {
     keep_mode: Option<String>,
     mirrored_twice: usize,
     left_out: Vec<String>,
+    /// New in 0.6.0 and not written for a job of one document. Never an
+    /// entry of its own in the zip: 0.5.0 refuses a file with one more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    designs: Vec<CutDesign>,
     steps: Vec<StepFile>,
 }
 
@@ -423,10 +440,30 @@ struct PathFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum PathKind {
+pub(crate) enum PathKind {
     Cut,
     Alignment,
     Weed,
+}
+
+impl From<ToolpathKind> for PathKind {
+    fn from(k: ToolpathKind) -> Self {
+        match k {
+            ToolpathKind::Cut => Self::Cut,
+            ToolpathKind::Alignment => Self::Alignment,
+            ToolpathKind::Weed => Self::Weed,
+        }
+    }
+}
+
+impl From<PathKind> for ToolpathKind {
+    fn from(k: PathKind) -> Self {
+        match k {
+            PathKind::Cut => Self::Cut,
+            PathKind::Alignment => Self::Alignment,
+            PathKind::Weed => Self::Weed,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -603,7 +640,7 @@ pub fn cut_name(name: &mut String) {
 }
 
 /// Cuts a `text` longer than `max` characters where a character ends.
-fn cut_text(text: &mut String, max: usize) {
+pub(crate) fn cut_text(text: &mut String, max: usize) {
     if let Some((at, _)) = text.char_indices().nth(max) {
         text.truncate(at);
     }
@@ -628,6 +665,12 @@ impl JobFile {
         }
         self.left_out.truncate(MAX_STEPS);
         self.left_out.iter_mut().for_each(cut_name);
+        self.designs.truncate(MAX_PIECES as usize);
+        for d in &mut self.designs {
+            cut_name(&mut d.name);
+            d.entry.iter_mut().for_each(cut_name);
+            d.count = d.count.clamp(1, MAX_PIECES);
+        }
         for s in &mut self.steps {
             cut_name(&mut s.step.name);
             cut_text(&mut s.step.note, MAX_NOTE_CHARS);
@@ -751,13 +794,18 @@ fn take_elements(left: &mut usize, n: usize) -> bool {
 }
 
 /// How much may still be inflated (or written).
-struct Budget {
+pub(crate) struct Budget {
     left: u64,
 }
 
 impl Budget {
     fn new() -> Self {
         Self { left: MAX_TOTAL }
+    }
+
+    /// One of its own, for a file with other limits.
+    pub(crate) fn of(left: u64) -> Self {
+        Self { left }
     }
 
     /// Takes `len` bytes of an entry of at most `limit`; false when that
@@ -790,9 +838,14 @@ impl Budget {
 // -------------------------------------------------------------------- writing
 
 /// Micrometres; `None` for a number that is not finite or does not fit.
-fn micrometres(mm: f64) -> Option<i32> {
+pub(crate) fn micrometres(mm: f64) -> Option<i32> {
     let um = (mm * 1000.0).round();
     (um >= f64::from(i32::MIN) && um <= f64::from(i32::MAX)).then_some(um as i32)
+}
+
+/// The point at whole micrometres.
+pub(crate) fn millimetres([x, y]: [i32; 2]) -> Point {
+    Point::new(f64::from(x) / 1000.0, f64::from(y) / 1000.0)
 }
 
 /// An entry of step `i`.
@@ -808,11 +861,7 @@ fn path_file(t: &Toolpath) -> Option<PathFile> {
             .map(|p| Some([micrometres(p.x)?, micrometres(p.y)?]))
             .collect::<Option<_>>()?,
         closed: t.closed,
-        kind: match t.kind {
-            ToolpathKind::Cut => PathKind::Cut,
-            ToolpathKind::Alignment => PathKind::Alignment,
-            ToolpathKind::Weed => PathKind::Weed,
-        },
+        kind: t.kind.into(),
         pass: t.pass,
         laps: t.laps,
         lap_range: [t.lap_range.start, t.lap_range.end],
@@ -944,7 +993,7 @@ impl Write for UpTo {
 }
 
 /// `v` as JSON. Stops as soon as it is longer than `limit`.
-fn to_json(v: &impl Serialize, limit: u64) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn to_json(v: &impl Serialize, limit: u64) -> Result<Vec<u8>, WriteError> {
     let mut out = UpTo {
         data: Vec::new(),
         left: limit,
@@ -997,6 +1046,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         keep_mode: job.keep_mode.clone(),
         mirrored_twice: job.mirrored_twice,
         left_out: job.left_out.clone(),
+        designs: job.designs.clone(),
         steps: job
             .steps
             .iter()
@@ -1068,7 +1118,9 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
     Ok(bytes)
 }
 
-fn pack<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> zip::result::ZipResult<Vec<u8>> {
+pub(crate) fn pack<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a [u8])>,
+) -> zip::result::ZipResult<Vec<u8>> {
     use zip::CompressionMethod::{Deflated, Stored};
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in entries {
@@ -1085,27 +1137,32 @@ fn pack<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> zip::result::
 
 /// The file of `entry_id` and its length.
 fn open(config_dir: &Path, entry_id: &str) -> Result<(File, u64), Unusable> {
+    let path = path(config_dir, entry_id).ok_or(Unusable::Missing)?;
+    open_file(&path, MAX_FILE)
+}
+
+/// Opens a plain file of at most `max` bytes and says its length.
+pub(crate) fn open_file(path: &Path, max: u64) -> Result<(File, u64), Unusable> {
     let why = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => Unusable::Missing,
         _ => Unusable::Damaged,
     };
-    let path = path(config_dir, entry_id).ok_or(Unusable::Missing)?;
     // Asked before it is opened: opening a named pipe would wait forever.
-    let meta = std::fs::metadata(&path).map_err(why)?;
+    let meta = std::fs::metadata(path).map_err(why)?;
     if !meta.is_file() {
         return Err(Unusable::Damaged);
     }
-    if meta.len() > MAX_FILE {
+    if meta.len() > max {
         return Err(Unusable::TooBig);
     }
-    Ok((File::open(&path).map_err(why)?, meta.len()))
+    Ok((File::open(path).map_err(why)?, meta.len()))
 }
 
 /// Opens the zip once its last record says that it holds no more entries
 /// than a job can have: the zip crate reads the whole directory at once.
 /// The file must end as [`write`] ends it, with the directory right before
 /// that record, no comment and no zip64, so the crate reads the same one.
-fn open_zip<R: Read + Seek>(mut r: R, len: u64) -> Result<ZipArchive<R>, Unusable> {
+pub(crate) fn open_zip<R: Read + Seek>(mut r: R, len: u64) -> Result<ZipArchive<R>, Unusable> {
     const END: u64 = 22;
     const LOCATOR: u64 = 20;
     /// More than a directory entry of ours takes.
@@ -1137,7 +1194,7 @@ fn open_zip<R: Read + Seek>(mut r: R, len: u64) -> Result<ZipArchive<R>, Unusabl
     Ok(z)
 }
 
-fn entry<R: Read + Seek>(
+pub(crate) fn entry<R: Read + Seek>(
     z: &mut ZipArchive<R>,
     budget: &mut Budget,
     name: &str,
@@ -1147,7 +1204,7 @@ fn entry<R: Read + Seek>(
     budget.read(f, limit)
 }
 
-fn from_json<T: DeserializeOwned>(data: &[u8]) -> Result<T, Unusable> {
+pub(crate) fn from_json<T: DeserializeOwned>(data: &[u8]) -> Result<T, Unusable> {
     serde_json::from_slice(data).map_err(|_| Unusable::Damaged)
 }
 
@@ -1311,6 +1368,9 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             part_of_a_job: false,
             without_a_test: false,
             goes_back: false,
+            earlier: Default::default(),
+            designs: job.designs,
+            design: DesignSlot::default(),
         }),
         media,
     })
@@ -1321,19 +1381,11 @@ fn toolpath(t: PathFile) -> Toolpath {
         object: ObjectId(t.object),
         path_index: t.path_index,
     };
-    let points = t
-        .points
-        .into_iter()
-        .map(|[x, y]| Point::new(f64::from(x) / 1000.0, f64::from(y) / 1000.0))
-        .collect();
+    let points = t.points.into_iter().map(millimetres).collect();
     Toolpath {
         pass: t.pass,
         laps: t.laps,
-        kind: match t.kind {
-            PathKind::Cut => ToolpathKind::Cut,
-            PathKind::Alignment => ToolpathKind::Alignment,
-            PathKind::Weed => ToolpathKind::Weed,
-        },
+        kind: t.kind.into(),
         lap_range: t.lap_range[0]..t.lap_range[1],
         ..Toolpath::new(points, t.closed, source)
     }
@@ -1386,6 +1438,8 @@ fn frozen_step(
         offset_mm: s.offset_mm,
         values_note: s.values_note,
         tool_note: s.tool_note,
+        // Not kept: whoever runs the job again looks it up ([`super::again`]).
+        panel: None,
         pen_values: s.pen_values,
         blade_cut_m: None,
         payload,
@@ -1421,6 +1475,156 @@ fn frozen_step(
                 },
             })
             .collect(),
+    })
+}
+
+// ------------------------------------------------------------------ the design
+
+pub const DESIGN_EXTENSION: &str = "fcdesign";
+
+/// Why a job under Recent has no design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoDesign {
+    /// There is no file: the job is older than 0.6.0, cut a test pattern,
+    /// or its design could not be written. The log does not say which.
+    Missing,
+    NotForThisKind,
+    Joined,
+    Damaged,
+}
+
+impl NoDesign {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Missing => {
+                "FlatCraft has no design of this job. Jobs sent before 0.6.0 and jobs with a test pattern don't keep one."
+            }
+            Self::NotForThisKind => "FlatCraft keeps no design for this kind of job.",
+            Self::Joined => "This job was cut together. \"Run it again\" repeats the whole sheet.",
+            Self::Damaged => "The design of this job can't be read any more.",
+        }
+    }
+}
+
+pub fn design_path(config_dir: &Path, entry_id: &str) -> Option<PathBuf> {
+    path(config_dir, entry_id).map(|p| p.with_extension(DESIGN_EXTENSION))
+}
+
+/// The head of the design of the job logged as `entry`: what a row under
+/// Recent is checked with ([`crate::cut_list::fits::facts`]). It reads the
+/// head alone, never the design. It looks at the disk, so call it away from
+/// the window's thread and keep the answer until the log changes.
+pub fn design_head(config_dir: &Path, entry: &CutEntry) -> Result<Entry, NoDesign> {
+    read_head(config_dir, &entry.id, || why_none(Some(entry)))
+}
+
+/// The design of the job `entry_id`, as it was saved, without its shapes.
+pub fn design(config_dir: &Path, entry_id: &str) -> Result<Document, NoDesign> {
+    design_with_head(config_dir, entry_id).map(|(_, design)| design)
+}
+
+/// [`design_head`] and [`design`] in one.
+pub(crate) fn design_with_head(
+    config_dir: &Path,
+    entry_id: &str,
+) -> Result<(Entry, Document), NoDesign> {
+    let head = read_head(config_dir, entry_id, || {
+        why_none(cutlog::read(config_dir).get(entry_id))
+    })?;
+    let path = design_path(config_dir, entry_id).ok_or(NoDesign::Damaged)?;
+    let design = store::read_design_at(&path).map_err(|_| NoDesign::Damaged)?;
+    Ok((head, design))
+}
+
+/// Gives `job`, a repeat of the job `entry_id`, that one's design file,
+/// opened and not read: nothing about a design delays a cut or stops it.
+pub(crate) fn carry_design(config_dir: &Path, entry_id: &str, job: &mut FrozenJob) {
+    let Some(path) = design_path(config_dir, entry_id) else {
+        return;
+    };
+    job.design = match open_file(&path, store::MAX_FILE) {
+        Ok((file, len)) => DesignSlot::new(Design::Kept {
+            file,
+            len,
+            of: entry_id.into(),
+        }),
+        Err(Unusable::Missing) => DesignSlot::default(),
+        Err(_) => DesignSlot::new(Design::Unreadable),
+    };
+}
+
+fn read_head(
+    config_dir: &Path,
+    entry_id: &str,
+    missing: impl FnOnce() -> NoDesign,
+) -> Result<Entry, NoDesign> {
+    let Some(path) = design_path(config_dir, entry_id) else {
+        return Err(missing());
+    };
+    match store::read_head_at(&path) {
+        Ok(head) if head.id.0 == entry_id => Ok(head),
+        Err(Unusable::Missing) => Err(missing()),
+        _ => Err(NoDesign::Damaged),
+    }
+}
+
+/// Why the job logged as `entry` has no file with its design. A job the log
+/// does not have never ran on a plotter or a file machine.
+fn why_none(entry: Option<&CutEntry>) -> NoDesign {
+    let Some(e) = entry else {
+        return NoDesign::NotForThisKind;
+    };
+    let test = e.test_cut || e.calibration.is_some() || e.steps.iter().any(|s| s.ladder.is_some());
+    if !e.designs.is_empty() {
+        NoDesign::Joined
+    } else if test {
+        NoDesign::NotForThisKind
+    } else {
+        NoDesign::Missing
+    }
+}
+
+/// Why the design of a repeat is not the old job's.
+const OLD_UNREADABLE: &str = "the old design can't be read any more";
+
+/// Writes the design of `job`, logged as `entry`, beside its data: an entry
+/// file of the cut list. Nothing for a job that keeps none
+/// ([`take::of_job`]). A repeat takes the old file over, under its own
+/// entry. Slow.
+pub(crate) fn write_design(
+    config_dir: &Path,
+    job: &FrozenJob,
+    entry: &CutEntry,
+) -> Result<(), String> {
+    let path = || design_path(config_dir, &entry.id).ok_or("the id is no plain name");
+    job.design.with(|held| match held {
+        None => Ok(()),
+        Some(Design::Frozen {
+            document,
+            only,
+            plotter_name,
+        }) => {
+            let taken = take::of_job(job, document, only.as_deref(), plotter_name, entry)
+                .map_err(fits::reason)?;
+            let Some((head, design)) = taken else {
+                return Ok(());
+            };
+            store::write_at(&path()?, &head, &design, &job.thumbnail).map_err(|e| e.to_string())
+        }
+        Some(Design::Kept { file, len, of }) => {
+            let renamed = |old: Entry| Entry {
+                id: EntryId(entry.id.clone()),
+                name: crate::job::display_name(&entry.document),
+                date: entry.date.clone(),
+                machine: Some(job.machine.clone()),
+                machine_name: job.machine_name.clone(),
+                ..old
+            };
+            store::copy_at(file, *len, of, &path()?, renamed)
+                .map_err(|_| OLD_UNREADABLE)?
+                .map_err(|e| e.to_string())
+        }
+        Some(Design::Unreadable) => Err(OLD_UNREADABLE.into()),
     })
 }
 
@@ -1488,7 +1692,7 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
     let files = match std::fs::read_dir(&dir) {
         Ok(files) => files,
         Err(e) => {
-            eprintln!("warning: cannot list {}: {e}", dir.display());
+            say_on_stderr!("warning: cannot list {}: {e}", dir.display());
             return;
         }
     };
@@ -1501,20 +1705,15 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
         if !file.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        let old = || {
-            let written = file.metadata().and_then(|m| m.modified()).ok();
-            written
-                .and_then(|t| now.duration_since(t).ok())
-                .is_some_and(|age| age > ORPHAN_AGE)
-        };
         let goes = if let Some(id) = swept_id(name) {
             log.removed.contains(id)
                 || keep.as_ref().is_some_and(|keep| {
                     !keep.contains(id)
-                        && (logged.contains(id) || (log.diagnostics.is_empty() && old()))
+                        && (logged.contains(id)
+                            || (log.diagnostics.is_empty() && is_old(&file, now)))
                 })
         } else {
-            is_temp(name) && old()
+            is_temp(name) && is_old(&file, now)
         };
         if goes {
             delete(&file.path());
@@ -1525,41 +1724,54 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
 /// The entry id in the file name `name`; `None` for a name the sweep
 /// leaves alone. The log's own ids have no dot.
 fn swept_id(name: &str) -> Option<&str> {
-    let id = name.strip_suffix(EXTENSION)?.strip_suffix('.')?;
+    let (id, extension) = name.rsplit_once('.')?;
+    if extension != EXTENSION && extension != DESIGN_EXTENSION {
+        return None;
+    }
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
     (!id.is_empty() && id.bytes().all(plain)).then_some(id)
 }
 
-/// Whether `name` is a temp file of [`fsio::write_atomic`] for a job's
-/// file: `.<id>.fcjob.<process>.<n>.tmp`.
-fn is_temp(name: &str) -> bool {
+/// The file a temp file of [`fsio::write_atomic`] was written for, from
+/// its name `.<file>.<process>.<n>.tmp`.
+pub(crate) fn temp_target(name: &str) -> Option<&str> {
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    let parts = || {
-        let (rest, n) = name
-            .strip_prefix('.')?
-            .strip_suffix(".tmp")?
-            .rsplit_once('.')?;
-        let (file, process) = rest.rsplit_once('.')?;
-        Some((swept_id(file)?, process, n))
-    };
-    parts().is_some_and(|(_, process, n)| digits(process) && digits(n))
+    let (rest, n) = name
+        .strip_prefix('.')?
+        .strip_suffix(".tmp")?
+        .rsplit_once('.')?;
+    let (file, process) = rest.rsplit_once('.')?;
+    (digits(process) && digits(n)).then_some(file)
+}
+
+fn is_temp(name: &str) -> bool {
+    temp_target(name).and_then(swept_id).is_some()
+}
+
+/// Older than [`ORPHAN_AGE`] at `now`.
+pub(crate) fn is_old(file: &std::fs::DirEntry, now: SystemTime) -> bool {
+    let written = file.metadata().and_then(|m| m.modified()).ok();
+    written
+        .and_then(|t| now.duration_since(t).ok())
+        .is_some_and(|age| age > ORPHAN_AGE)
 }
 
 /// Deletes the data of the jobs `ids`; one without any is no error. What
 /// cannot be deleted now goes in a later [`sweep`] when the log says that
 /// the job was removed.
 pub fn remove(config_dir: &Path, ids: &[String]) {
-    for path in ids.iter().filter_map(|id| path(config_dir, id)) {
+    let both = |id: &String| [path(config_dir, id), design_path(config_dir, id)];
+    for path in ids.iter().flat_map(both).flatten() {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             delete(&path);
         }
     }
 }
 
-fn delete(path: &Path) {
+pub(crate) fn delete(path: &Path) {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            eprintln!("warning: cannot delete {}: {e}", path.display());
+            say_on_stderr!("warning: cannot delete {}: {e}", path.display());
         }
         _ => {}
     }

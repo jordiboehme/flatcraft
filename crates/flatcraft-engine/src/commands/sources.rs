@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatcraft_core::document::{Document, GroupId, ObjectId, Source, SourceLink};
 use flatcraft_core::geometry::CutPath;
+use flatcraft_core::units::LengthUnit;
 use flatcraft_import::ImportError;
 use kurbo::Rect;
 use serde::Deserialize;
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::object::{
-    Found, limit_offset_mm, report_of, trace_findings, trace_report, warning_text,
+    Found, limit_offset_mm, report_of, trace_findings, trace_report, unit_name, warning_text,
 };
 use super::project::lexical;
 use super::{NoParams, check_exists, command, expand_ids, ids_json, resolve_ids};
@@ -122,8 +123,10 @@ pub(crate) fn clip(text: String) -> String {
 pub enum FileKind {
     Svg,
     Raster,
-    /// A PDF, read through its first page.
+    /// One page of a PDF, also of the one inside an Illustrator file.
     Pdf,
+    /// A DXF drawing.
+    Dxf,
 }
 
 /// One file type `object.import` takes.
@@ -148,6 +151,16 @@ pub const IMPORT_TYPES: &[ImportType] = &[
         name: "PDF",
         extensions: &["pdf"],
         kind: FileKind::Pdf,
+    },
+    ImportType {
+        name: "Illustrator",
+        extensions: &["ai"],
+        kind: FileKind::Pdf,
+    },
+    ImportType {
+        name: "DXF",
+        extensions: &["dxf"],
+        kind: FileKind::Dxf,
     },
     ImportType {
         name: "PNG",
@@ -177,6 +190,7 @@ pub fn source_kind(source: &Source) -> FileKind {
         Source::Svg { .. } => FileKind::Svg,
         Source::Raster { .. } => FileKind::Raster,
         Source::Pdf { .. } => FileKind::Pdf,
+        Source::Dxf { .. } => FileKind::Dxf,
     }
 }
 
@@ -202,7 +216,7 @@ pub fn is_importable(path: &Path) -> bool {
 }
 
 /// The file kind by extension (case does not matter).
-pub(crate) fn file_kind(path: &Path) -> Result<FileKind, CommandError> {
+pub fn file_kind(path: &Path) -> Result<FileKind, CommandError> {
     if let Some(t) = import_type(path) {
         return Ok(t.kind);
     }
@@ -447,17 +461,20 @@ pub(crate) struct Rebuilt {
     pub warnings: Vec<String>,
     /// The same findings, typed, for the report.
     pub found: Found,
-    /// How many pages a PDF source has; `None` for other sources. Not in
-    /// `warnings`: opening a project does not repeat it every time.
-    pub pages: Option<usize>,
+    /// The PDF says that it has no drawing
+    /// ([`flatcraft_import::pdf::PdfPage::without_drawing`]). It is read all
+    /// the same: a saved project may hold one.
+    pub without_drawing: bool,
+    /// Millimetres in the unit a DXF names.
+    pub named_unit: Option<f64>,
 }
 
-/// Builds the geometry of `source`'s kind from `bytes`: an SVG import, a
-/// PDF's first page as SVG, or a trace with the source's stored trace
-/// settings.
+/// Builds the geometry of `source`'s kind from `bytes`: an SVG import, the
+/// source's page of a PDF or a DXF drawing as SVG, or a trace with the
+/// source's stored trace settings.
 pub(crate) fn rebuild(
     source: &Source,
-    bytes: &[u8],
+    bytes: &Arc<[u8]>,
     limit_offset_mm: f64,
 ) -> Result<Rebuilt, ImportError> {
     match source {
@@ -468,44 +485,136 @@ pub(crate) fn rebuild(
                 warnings: import.warnings.iter().map(warning_text).collect(),
                 found: Found::Svg(import.warnings.clone()),
                 paths,
-                pages: None,
+                without_drawing: false,
+                named_unit: None,
             })
         }
-        Source::Pdf { .. } => {
-            // hayro writes glyphs as paths: no fonts are needed, and
-            // `ForDocument` loads none for an SVG without text (no load of
-            // every system font on open or reload).
-            let page = crate::memo::pdf(bytes)?;
-            let (import, paths) =
-                crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::ForDocument)?;
+        Source::Pdf {
+            page, real_size, ..
+        } => {
+            let page = crate::memo::pdf(bytes, *page, *real_size)?;
+            let (import, paths) = page.import.clone();
             Ok(Rebuilt {
                 frame: import.page_frame_mm,
                 warnings: import.warnings.iter().map(warning_text).collect(),
                 found: Found::Svg(import.warnings.clone()),
                 paths,
-                pages: Some(page.pages),
+                without_drawing: page.without_drawing,
+                named_unit: None,
+            })
+        }
+        Source::Dxf { unit, .. } => {
+            let read = crate::memo::dxf(bytes, *unit)?;
+            let (import, paths) = read.import.clone();
+            Ok(Rebuilt {
+                frame: import.page_frame_mm,
+                warnings: import.warnings.iter().map(warning_text).collect(),
+                found: Found::Svg(import.warnings.clone()),
+                paths,
+                without_drawing: false,
+                named_unit: read.unit,
             })
         }
         Source::Raster { trace, .. } => {
-            let (t, paths) = crate::memo::trace(bytes, trace, limit_offset_mm)?;
-            let (warnings, _) = trace_report(&t, trace.invert);
-            let found = Found::Trace(trace_findings(&t, trace.invert));
+            let traced = crate::memo::trace(bytes, trace, limit_offset_mm)?;
+            let (warnings, _) = trace_report(&traced, trace.invert);
+            let found = Found::Trace(trace_findings(&traced, trace.invert));
+            let (t, paths) = traced;
             Ok(Rebuilt {
                 found,
                 frame: Rect::new(0.0, 0.0, t.size_mm.0, t.size_mm.1),
                 paths,
                 warnings,
-                pages: None,
+                without_drawing: false,
+                named_unit: None,
             })
         }
     }
 }
 
-fn embedded_bytes(source: &Source) -> &[u8] {
-    match source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            bytes
+/// What is wrong with the PDF at `path`: an Illustrator file that is no PDF
+/// says what to do in Illustrator.
+pub(crate) fn pdf_error(path: &Path, e: ImportError) -> String {
+    match e {
+        ImportError::Parse(why)
+            if why == flatcraft_import::pdf::NOT_A_PDF && extension(path) == "ai" =>
+        {
+            super::object::NO_PDF_INSIDE.into()
         }
+        e => e.to_string(),
+    }
+}
+
+/// `source` as it reads the new bytes of its file: the size rule of a PDF
+/// page is decided again. Only an object of a page with a unit that never
+/// counted (saved before FlatCraft knew it) keeps its size. A DXF is taken
+/// to be in the unit of before, should the file not name one.
+fn for_new_bytes(source: &Source, new: &Arc<[u8]>) -> Source {
+    let mut out = source.clone();
+    if let Source::Dxf { unit, .. } = &mut out {
+        *unit = unit_before(source).and_then(LengthUnit::of_mm);
+    }
+    if let Source::Pdf {
+        bytes,
+        page,
+        real_size,
+        ..
+    } = &mut out
+    {
+        let has_unit = |bytes: &Arc<[u8]>| {
+            crate::memo::pdf_units(bytes)
+                .is_ok_and(|units| units.get(*page as usize).is_some_and(|u| *u != 1.0))
+        };
+        *real_size = (*real_size || !has_unit(bytes)) && has_unit(new);
+    }
+    out
+}
+
+/// Millimetres in the unit the DXF `source` is read in; `None` when that is
+/// not known, and for any other source.
+fn unit_before(source: &Source) -> Option<f64> {
+    match source {
+        Source::Dxf {
+            unit: Some(unit), ..
+        } => Some(unit.mm()),
+        Source::Dxf { bytes, .. } => crate::memo::dxf_unit(bytes).ok().flatten(),
+        _ => None,
+    }
+}
+
+/// Sets the unit `new` keeps, a DXF read again that was `old` and now names
+/// the unit `named`: none when it names one. Says when that changes the size
+/// or when the unit is only known from before.
+fn settle_unit(old: &Source, new: &mut Source, named: Option<f64>) -> Option<String> {
+    let (Source::Dxf { unit: answer, .. }, Source::Dxf { unit, .. }) = (old, new) else {
+        return None;
+    };
+    let before = unit_before(old);
+    let Some(now) = named else {
+        let kept = unit.filter(|_| answer.is_none())?;
+        return Some(format!(
+            "{NO_UNIT_NOW}, so it is still read in {}",
+            unit_name(kept.mm())
+        ));
+    };
+    *unit = None;
+    let before = before.filter(|before| *before != now)?;
+    Some(format!(
+        "the file says now that it is drawn in {}, not in {} as before, so the size follows it",
+        unit_name(now),
+        unit_name(before)
+    ))
+}
+
+/// The start of what is said about a DXF that named its unit before.
+const NO_UNIT_NOW: &str = "the file does not say any more what it is drawn in";
+
+fn embedded_bytes(source: &Source) -> &Arc<[u8]> {
+    match source {
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => bytes,
     }
 }
 
@@ -584,21 +693,37 @@ fn reload_one(
         doc.spread_shared(id);
         return Outcome::Unchanged(moved);
     }
-    let rebuilt = match rebuild(&o.source, &file.bytes, blade) {
+    let mut source = for_new_bytes(&o.source, &file.bytes);
+    let rebuilt = match rebuild(&source, &file.bytes, blade) {
+        Ok(r) if r.without_drawing => Err(super::object::NO_PDF_INSIDE.into()),
+        Ok(r) => Ok(r),
+        Err(ImportError::DxfWithoutUnit { .. }) => {
+            let why = match unit_before(&o.source) {
+                // Neither mm nor inches, which is all an object can keep.
+                Some(before) => format!("{NO_UNIT_NOW}, before it was {}", unit_name(before)),
+                // Nothing was drawn before, so nobody was asked.
+                None => "the file does not say what it is drawn in".into(),
+            };
+            warnings.push(format!(
+                "{who}: {why}, so the object was kept as it was. Save the file again with its unit, or import it again."
+            ));
+            return Outcome::Failed;
+        }
+        Err(e) => Err(pdf_error(&path, e)),
+    };
+    let rebuilt = match rebuilt {
         Ok(r) => r,
-        Err(e) => {
+        Err(why) => {
             warnings.push(format!(
                 "{who}: cannot read the new version of {} ({}), so the object was kept as it was",
                 path.display(),
-                clip(e.to_string())
+                clip(why)
             ));
             return Outcome::Failed;
         }
     };
-    for w in rebuilt.warnings {
-        warnings.push(format!("{who}: {w}"));
-    }
-    if let Some(w) = rebuilt.pages.and_then(super::object::pages_warning) {
+    let unit = settle_unit(&o.source, &mut source, rebuilt.named_unit);
+    for w in unit.into_iter().chain(rebuilt.warnings) {
         warnings.push(format!("{who}: {w}"));
     }
     let members = s.doc().document.members(id);
@@ -612,10 +737,12 @@ fn reload_one(
     let Some(o) = s.doc_mut().document.get_mut(id) else {
         return Outcome::Failed;
     };
+    o.source = source;
     match &mut o.source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            *bytes = file.bytes
-        }
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => *bytes = file.bytes,
     }
     let local_bounds = flatcraft_core::geometry::bounds(&rebuilt.paths).unwrap_or(Rect::ZERO);
     o.share_geometry_anchored(rebuilt.paths, local_bounds, rebuilt.frame);
@@ -700,7 +827,7 @@ fn refuse_shape_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError> 
 }
 
 fn run_reload(s: &mut Session, p: ReloadParams, origin: Origin) -> Result<Value, CommandError> {
-    run_reload_here(s, p, origin).map(|v| super::landed(s, v))
+    crate::memo::keep_pdf_open(|| run_reload_here(s, p, origin)).map(|v| super::landed(s, v))
 }
 
 fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value, CommandError> {
@@ -796,7 +923,7 @@ command!(
     mutates: true,
     params: ReloadParams,
     run: run_reload,
-    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, a PDF's first page, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A PDF is read through its first page; with more pages warnings has the page line of object.import. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Handwriting (see object.handwriting) is made from its words too: refused the same way with \"Handwriting has no file to reload.\", or passed by. A basic shape (see object.add_basic_shape) is drawn from its settings, never from a file: one in ids is refused (the whole call) with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, the object's page of a PDF, a DXF drawing, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame; a DXF drawing has no page, so there it is the upper left corner of all that is drawn), so unchanged shapes keep their place on the mat. If the new file of a PDF object no longer has its page, the object is listed in failed with a warning. A DXF object keeps the unit that was given for it, so there is no question again; if the file names its unit now, the file counts, the size follows it and a warning says so. If the file named its unit before and does not any more, it is still read in mm or inches as before and a warning says so; after any other unit the object is listed in failed with a warning. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf/.ai, .dxf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Handwriting (see object.handwriting) is made from its words too: refused the same way with \"Handwriting has no file to reload.\", or passed by. A basic shape (see object.add_basic_shape) is drawn from its settings, never from a file: one in ids is refused (the whole call) with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- relink
@@ -806,7 +933,7 @@ command!(
 pub struct RelinkParams {
     /// Id of the object to point to another file. Give id and path, or items.
     pub id: Option<u64>,
-    /// The file's new location. It must exist and be of the object's kind: .svg or .svgz for SVG objects, .pdf for PDF objects, .png, .jpg, .jpeg, .webp or .gif for traced images.
+    /// The file's new location. It must exist and be of the object's kind: .svg or .svgz for SVG objects, .pdf or .ai for PDF objects, .dxf for DXF objects, .png, .jpg, .jpeg, .webp or .gif for traced images.
     pub path: Option<PathBuf>,
     /// Several objects to relink in one undo step, for example the also_found list of an earlier relink. An item that fails is listed in failed and changes nothing; the others are still relinked. The call never fails because of an item.
     #[serde(default)]
@@ -847,7 +974,8 @@ fn relink_one(
         let what = match own {
             FileKind::Svg => "an SVG; pick an .svg or .svgz file",
             FileKind::Raster => "a traced image; pick a .png, .jpg, .jpeg, .webp or .gif file",
-            FileKind::Pdf => "a PDF; pick a .pdf file",
+            FileKind::Pdf => "a PDF; pick a .pdf or .ai file",
+            FileKind::Dxf => "a DXF drawing; pick a .dxf file",
         };
         return Err(CommandError::InvalidParams(format!(
             "object {} is {what}",
@@ -896,7 +1024,7 @@ fn relink_one(
 }
 
 fn run_relink(s: &mut Session, p: RelinkParams, origin: Origin) -> Result<Value, CommandError> {
-    run_relink_here(s, p, origin).map(|v| super::landed(s, v))
+    crate::memo::keep_pdf_open(|| run_relink_here(s, p, origin)).map(|v| super::landed(s, v))
 }
 
 fn run_relink_here(s: &mut Session, p: RelinkParams, _: Origin) -> Result<Value, CommandError> {
@@ -1007,7 +1135,7 @@ command!(
     mutates: true,
     params: RelinkParams,
     run: run_relink,
-    description: "Points an object's link to a file at a new location (after it was moved or renamed) and reloads it from there, keeping position, scale, rotation, mirror, cut options, name and visibility. An unlinked object gets a link. A linked outline (see object.offset) is refused: it is made from its original, never from a file (with items it is listed in failed). A text (see object.text) is refused the same way with \"Text has no file to reload.\", a handwriting (see object.handwriting) with \"Handwriting has no file to reload.\": both are made from their words. A basic shape (see object.add_basic_shape) is refused with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\": it is drawn from its settings. Linked copies (see object.copies) share the link, so relinking one relinks all members of its group, and all of them are listed; with items, a later item for another member of a group relinked earlier in the call is listed in failed. The file must exist and match the object's kind (.svg/.svgz for SVG objects, .pdf for PDF objects, .png/.jpg/.jpeg/.webp/.gif for traced images); a file that cannot be read or parsed fails the call and changes nothing. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. One undo step. items: [{id, path}] instead of id and path relinks several objects in one undo step (for example the also_found list); an item that fails changes nothing and is listed in failed: [{id, path, reason}], the others are still relinked, and the call never fails because of an item (with one item too). Returns {reloaded: [id] (the content changed), unchanged: [id] (same content, only the link moved), also_found: [{id, path}] (other objects whose file is missing but whose file name exists in the new folder; relink them too, in one call with items), warnings: [text], report: {shapes, issues} (the import report of the reloaded objects, see document.check), shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}, plus failed with items. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Points an object's link to a file at a new location (after it was moved or renamed) and reloads it from there, keeping position, scale, rotation, mirror, cut options, name and visibility. An unlinked object gets a link. A linked outline (see object.offset) is refused: it is made from its original, never from a file (with items it is listed in failed). A text (see object.text) is refused the same way with \"Text has no file to reload.\", a handwriting (see object.handwriting) with \"Handwriting has no file to reload.\": both are made from their words. A basic shape (see object.add_basic_shape) is refused with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\": it is drawn from its settings. Linked copies (see object.copies) share the link, so relinking one relinks all members of its group, and all of them are listed; with items, a later item for another member of a group relinked earlier in the call is listed in failed. The file must exist and match the object's kind (.svg/.svgz for SVG objects, .pdf/.ai for PDF objects, whose page is read again, .dxf for DXF objects, whose unit follows the rules of object.reload, .png/.jpg/.jpeg/.webp/.gif for traced images); a file that cannot be read or parsed fails the call and changes nothing. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. One undo step. items: [{id, path}] instead of id and path relinks several objects in one undo step (for example the also_found list); an item that fails changes nothing and is listed in failed: [{id, path, reason}], the others are still relinked, and the call never fails because of an item (with one item too). Returns {reloaded: [id] (the content changed), unchanged: [id] (same content, only the link moved), also_found: [{id, path}] (other objects whose file is missing but whose file name exists in the new folder; relink them too, in one call with items), warnings: [text], report: {shapes, issues} (the import report of the reloaded objects, see document.check), shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}, plus failed with items. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- unlink

@@ -11,13 +11,14 @@ use common::{
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
+use flatcraft_core::document::Tool;
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Preset};
 use flatcraft_engine::patterns::{GUIDE, GUIDE_TITLE};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
 
 /// The hover card of Home's Test patterns card (the spec's text).
-const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.";
+const CARD_HINT: &str = "Opens a new project with numbered tests to cut before the real thing. Trust, but verify.\nIt starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test.";
 
 #[test]
 fn home_test_patterns_makes_a_quick_check_at_once() {
@@ -78,7 +79,7 @@ fn the_home_card_says_it_fits_any_piece() {
         .hover();
     h.run_plan();
     h.run_plan();
-    h.get_by_label(CARD_HINT);
+    h.get_by_label(&flatcraft::ui::groups::full(CARD_HINT));
 }
 
 #[test]
@@ -205,16 +206,15 @@ fn each_guide_line_links_its_setting() {
         .unwrap();
     });
     // Everything holds every test, the force ladder (10) too.
-    let shown = || GUIDE.iter();
-    let lines: usize = shown().map(|t| t.lines.len()).sum();
-    let links: usize = shown()
-        .flat_map(|t| t.lines.iter())
+    let lines = guide_lines(&h);
+    let links: usize = lines
+        .iter()
         .map(|l| flatcraft::ui::cut::guide_link(l.setting))
         .collect::<std::collections::BTreeSet<_>>()
         .iter()
         .map(|label| h.query_all_by_role_and_label(Role::Button, label).count())
         .sum();
-    assert_eq!(links, lines, "one link per line");
+    assert_eq!(links, lines.len(), "one link per line");
 
     // Force is a material setting: it is not dimmed.
     let material = h
@@ -223,13 +223,18 @@ fn each_guide_line_links_its_setting() {
         .unwrap();
     assert!(!material.accesskit_node().is_disabled());
 
-    // The blade offset opens the preset in Machines.
-    h.query_all_by_role_and_label(Role::Button, "Blade offset...")
+    // This plotter corrects the corners itself: its FC value opens the
+    // preset in Machines.
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Blade offset...")
+            .is_none()
+    );
+    h.query_all_by_role_and_label(Role::Button, "FC value...")
         .next()
         .unwrap()
         .scroll_to_me();
     h.run_plan();
-    h.query_all_by_role_and_label(Role::Button, "Blade offset...")
+    h.query_all_by_role_and_label(Role::Button, "FC value...")
         .next()
         .unwrap()
         .click();
@@ -238,6 +243,62 @@ fn each_guide_line_links_its_setting() {
     assert!(!a.ui.show_settings);
     assert_eq!(a.ui.workspace, Workspace::Machines);
     assert_eq!(a.ui.manage.tab, flatcraft::ui::machines::Tab::Presets);
+}
+
+/// The lines of the whole guide for the plotter of the job.
+fn guide_lines(h: &common::AppHarness) -> Vec<flatcraft_engine::patterns::GuideLine> {
+    let s = app(h).session.lock().unwrap();
+    let plotter = s.destination(s.doc().id()).unwrap().plotter;
+    let of = |t: &flatcraft_engine::patterns::GuideTest| t.lines_on(Some(&plotter), Tool::Blade);
+    GUIDE.iter().flat_map(of).collect()
+}
+
+/// Where FlatCraft steers the blade, the guide and the switch of the test
+/// speak of the blade offset, elsewhere of the FC value.
+#[test]
+fn the_advice_fits_who_corrects_the_corners() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = cut_with(&dir, |s| {
+        let mut run = |id, params| s.execute(id, params, Origin::User).unwrap();
+        run("job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+        run(
+            "tools.test_patterns",
+            json!({ "preset": "everything", "width_mm": 280 }),
+        );
+    });
+    let links = |name| h.query_all_by_role_and_label(Role::Button, name).count();
+    assert_eq!((links("Blade offset..."), links("FC value...")), (4, 0));
+    let s = app(&h).session.lock().unwrap();
+    let host = s.profiles.plotter("jinka-xl-pro-721").unwrap();
+    let firmware = s.profiles.plotter("silhouette-cameo-2").unwrap();
+    let card = |p| switch_card(PatternTest::Offset, Some(p));
+    assert!(card(&host).contains("mean the blade offset is off"));
+    assert!(card(&host).contains("small circle"));
+    assert!(card(&firmware).contains("change the FC value in the preset"));
+    let mut nobody = host.clone();
+    nobody.knife_compensation = flatcraft_device::KnifeCompensation::None;
+    let card = switch_card(PatternTest::Offset, Some(&nobody));
+    assert!(card.contains("Knife compensation in the preset"), "{card}");
+    assert!(!card.contains("the blade offset is off"), "{card}");
+    assert!(
+        card.contains("who corrects the corners, FlatCraft or the plotter"),
+        "{card}"
+    );
+    let link = flatcraft::ui::cut::guide_link_card(
+        flatcraft_engine::patterns::GuideSetting::KnifeCompensation,
+    );
+    assert!(
+        link.contains("who corrects the corners, FlatCraft or the plotter"),
+        "{link}"
+    );
+    let export = s.profiles.plotter("cricut-design-space-svg").unwrap();
+    let card = switch_card(PatternTest::Offset, Some(&export));
+    // Some of those apps have nothing to set, so it sends nobody there.
+    assert!(
+        card.contains("The app of your cutter steers the blade, so the blade offset in FlatCraft changes nothing."),
+        "{card}"
+    );
+    assert!(!card.contains("change it there"), "{card}");
 }
 
 #[test]
@@ -483,7 +544,7 @@ fn card_says(h: &mut common::AppHarness, role: Role, label: &str, text: &str) ->
     h.get_by_role_and_label(role, label).hover();
     h.run_plan();
     h.run_plan();
-    let found = h.query_all_by_label_contains(text).next().is_some();
+    let found = common::cards_saying(h, text) > 0;
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     found
@@ -510,11 +571,16 @@ fn the_section_lists_every_test_with_its_card() {
         })
         .count();
     assert_eq!(switches, 11);
+    // As the plotter of the job needs it.
+    let plotter = {
+        let s = app(&h).session.lock().unwrap();
+        s.destination(s.doc().id()).unwrap().plotter
+    };
     for t in PatternTest::ALL {
-        let card = test_card(t);
-        assert!(!card.is_empty(), "{t:?}");
+        let card = switch_card(t, Some(&plotter));
+        assert!(!card.is_empty() && !test_card(t).is_empty(), "{t:?}");
         assert!(!card.contains('\u{2014}'), "{t:?}");
-        assert!(card_says(&mut h, Role::CheckBox, t.label(), card), "{t:?}");
+        assert!(card_says(&mut h, Role::CheckBox, t.label(), &card), "{t:?}");
     }
     for p in Preset::ALL {
         assert!(!preset_card(p).is_empty());
@@ -574,7 +640,8 @@ fn the_ladder_card_on_an_export_machine_names_the_layers() {
     let export = profiles.plotter("cricut-design-space-svg").unwrap();
     let knife = profiles.plotter("silhouette-cameo-2").unwrap();
     let line = flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
-    assert!(switch_card(PatternTest::ForceLadder, Some(&export)).ends_with(line));
+    let card = switch_card(PatternTest::ForceLadder, Some(&export));
+    assert!(flatcraft::ui::groups::full(&card).ends_with(line));
     assert!(!switch_card(PatternTest::ForceLadder, Some(&knife)).contains(line));
     assert!(!switch_card(PatternTest::Peel, Some(&export)).contains(line));
     assert!(!switch_card(PatternTest::ForceLadder, Some(&export)).contains('\u{2014}'));

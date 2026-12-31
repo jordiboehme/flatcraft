@@ -21,10 +21,10 @@ pub const MACHINE_HINT: &str = "The machine the settings are for. Each machine c
 /// The search field's accessible name and the text it shows while empty.
 pub const SEARCH: &str = "Search materials";
 pub const SEARCH_PLACEHOLDER: &str = "Search brands, products, types...";
-pub const SEARCH_HINT: &str = "Finds a material by brand, product, type, other names, region or datasheet number. Upper and lower case and accents do not matter, so ORACAL, oracal and 651 all work.";
+pub const SEARCH_HINT: &str = "Finds a material by brand, product, type, other names, region or datasheet number.\nUpper and lower case and accents do not matter, so ORACAL, oracal and 651 all work.";
 pub const TYPE: &str = "Type";
 pub const ALL_TYPES: &str = "All types";
-pub const TYPE_HINT: &str = "Shows one type of material and its products only. A type is a kind of material, like permanent adhesive vinyl; a product is one brand's roll or sheet of it.";
+pub const TYPE_HINT: &str = "Shows one type of material and its products only.\nA type is a kind of material, like permanent adhesive vinyl; a product is one brand's roll or sheet of it.";
 pub const BRAND: &str = "Brand";
 pub const ALL_BRANDS: &str = "All brands";
 pub const BRAND_HINT: &str = "Shows the products of one brand only. Types belong to no brand, so they step aside while a brand is picked.";
@@ -39,13 +39,13 @@ pub const TRIED_HERE: &str = "Tried on this machine";
 pub const TRIED_HERE_HINT: &str =
     "Shows the materials you cut on this machine at least once with a good result.";
 pub const STARTING_ONLY: &str = "Starting guesses only";
-pub const STARTING_ONLY_HINT: &str = "Shows the materials nobody has rated a cut of yet, so the numbers are FlatCraft's first guess. A test cut is the way to start there.";
+pub const STARTING_ONLY_HINT: &str = "Shows the materials nobody has rated a cut of yet, so the numbers are FlatCraft's first guess.\nA test cut is the way to start there.";
 pub const UNITS: &str = "Units";
 pub const UNITS_HINT: &str =
     "Your machine's own numbers, or grams and mm/s to compare across machines.";
 /// The card of an empty value cell on such a machine.
 pub const EXPORT_NO_VALUES: &str = UNITS_EXPORT_WHY;
-pub const UNITS_EXPORT_WHY: &str = "This machine cuts from its own app, so FlatCraft has no speed or force values for it. Pick a machine FlatCraft cuts with to see them.";
+pub const UNITS_EXPORT_WHY: &str = "This machine cuts from its own app, so FlatCraft has no speed or force for it. Pick a machine FlatCraft cuts with to see them.";
 /// The Units choice in grams and mm/s.
 pub const GRAMS: &str = "g and mm/s";
 /// The Units choice in the machine's numbers when the machine has no
@@ -69,15 +69,15 @@ pub const PRODUCT_COL_HINT: &str =
     "The product's name, as it is printed on the roll or the pack. A dash for a type.";
 pub const TYPE_COL_HINT: &str = "The kind of material. A product borrows its starting values from its type until cuts of its own say more.";
 pub const YOUR_SETTING_COL_HINT: &str = "Speed, force and passes you saved after a cut that worked on this machine. FlatCraft uses them before its own suggestion.";
-pub const SUGGESTS_COL_HINT: &str = "Speed, force and passes FlatCraft suggests for this machine, learned from every rated cut. A warning mark means the machine cannot quite get there: hover it to see why.";
+pub const SUGGESTS_COL_HINT: &str = "Speed, force and passes FlatCraft suggests for this machine, learned from every rated cut.\nA warning mark means the machine cannot quite get there: hover it to see why.";
 pub const BLADE_COL_HINT: &str = "The blade setting: how far the blade sticks out of its cap. Higher numbers are for thicker material. A dash when no number is named.";
-pub const CONFIDENCE_COL_HINT: &str = "How sure FlatCraft is about its suggestion. Starting guess means no rated cuts yet; A few cuts, Well tested and Dialled in mean more and more cuts agree.";
+pub const CONFIDENCE_COL_HINT: &str = "How sure FlatCraft is about its suggestion.\nStarting guess means no rated cuts yet; A few cuts, Well tested and Dialled in mean more and more cuts agree.";
 pub const THICKNESS_COL_HINT: &str = "How thick the material is, in micrometres (µm, a thousandth of a millimetre). Everyday vinyl is about 70 µm.";
 pub const BACKING_COL_HINT: &str =
     "Whether it sits on a backing sheet. With one, small loose parts stay put until you lift them.";
 pub const MAT_TACK_COL_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card.";
 /// Added to every column card.
-pub const SORT_HINT: &str = "Click to sort by this column, click again to reverse, and a third time to go back to the normal order.";
+pub const SORT_HINT: &str = "A click sorts by this column, another one reverses it, and a third one goes back to the normal order.";
 
 /// A cell with nothing to show.
 pub const NONE: &str = "-";
@@ -94,13 +94,13 @@ pub const YOURS_HINT: &str =
 pub const CLIP_TITLE: &str = "Out of reach";
 
 /// The card of a row.
-pub const ROW_HINT: &str = "Click to see its details on the right. Double-click or press Enter to put it on the step named at the top.";
+pub const ROW_HINT: &str = "A click shows its details on the right. A double-click or Enter puts it on the step named at the top.";
 /// The card of a row while no design is open to put it on: the person came
 /// from Home.
-pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
+pub const ROW_HINT_HOME: &str = "A click shows its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
 
 /// The card of a row while the design has no machine that is there.
-pub const ROW_HINT_NO_MACHINE: &str = "Click to see its details on the right. Pick a machine first, in the Prepare bar: then a double-click or Enter puts it on the step named at the top.";
+pub const ROW_HINT_NO_MACHINE: &str = "A click shows its details on the right.\nPick a machine first, in the Prepare bar: then a double-click or Enter puts it on the step named at the top.";
 
 /// The list when nothing matches.
 pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All brands to see the whole list.";
@@ -125,7 +125,7 @@ pub const MISSED: &str = "Something changed just now, so nothing was done. Look 
 
 /// The bar's button for a material of your own, and its card.
 pub const NEW_MATERIAL: &str = "New material...";
-pub const NEW_MATERIAL_HINT: &str = "Adds a material of your own, for a roll or sheet that is not in the list. Pick the closest type, and it borrows its starting values from there.";
+pub const NEW_MATERIAL_HINT: &str = "Adds a material of your own, for a roll or sheet that is not in the list.\nPick the closest type, and it borrows its starting values from there.";
 /// The card of the line at the foot.
 pub const FOOTER_HINT: &str = "What FlatCraft knows: the kinds of material, the brand products, the cut reports that came with it, and the cuts you rated yourself.";
 
@@ -147,7 +147,7 @@ pub const SETTINGS_ROW_HINT: &str = "Goes to Materials: every material with your
 pub const SETTINGS_OPEN: &str = "Go to Materials";
 /// The button on the troubleshooter's force item.
 pub const TROUBLESHOOT_OPEN: &str = "Open Materials";
-pub const TROUBLESHOOT_OPEN_HINT: &str = "Closes this helper and goes to Materials with this one picked: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
+pub const TROUBLESHOOT_OPEN_HINT: &str = "Closes this helper and goes to Materials with this one picked. Your job changes only when you pick something there.\nYou see the force FlatCraft suggests for your machine, how sure it is, and what worked for you before.";
 
 // ---------------------------------------------------------------- what it works on
 
@@ -166,7 +166,7 @@ pub fn target(step: Option<(&str, Option<(usize, usize)>)>, design: &str) -> Str
 pub fn target_line(target: &str) -> String {
     format!("Puts materials on: {target}")
 }
-pub const TARGET_HINT: &str = "This is the step a material goes on when you press Use this material. To pick another one, go to Prepare or Layout, or click the tab of another design.";
+pub const TARGET_HINT: &str = "The step a material goes on when you press Use this material.\nTo pick another one, go to Prepare or Layout, or click the tab of another design.";
 /// The same for a person who came from Home.
 pub const LOOKING: &str = "Just looking around. Open a project to put a material on it.";
 pub const LOOKING_HINT: &str = "You came from Home, so nothing here changes a design. If one is open already, click its tab and the buttons work on it.";
@@ -193,6 +193,7 @@ pub const SEARCH_EXAMPLES: [&str; 3] = ["ORACAL", "oracal", "651"];
 
 /// The heading's card: what the panel shows and for which machine.
 pub fn heading_hint(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!(
         "The material you picked in the list. The numbers below are for {machine}, the machine picked in the toolbar."
     )
@@ -219,12 +220,16 @@ pub fn setting_from(day: &str) -> String {
 
 /// "FlatCraft suggests": the section and its card (spec Part 9).
 pub const SUGGESTS_TITLE: &str = "FlatCraft suggests";
-pub const SUGGESTION_HINT: &str = "What FlatCraft would pick from all it knows: your cuts, reports and the starting guess. A little on the gentle side, because a re-cut is cheaper than a sliced backing sheet.";
+pub const SUGGESTION_HINT: &str = "What FlatCraft would pick from all it knows: your cuts, reports and the starting guess.\nA little on the gentle side, because a re-cut is cheaper than a sliced backing sheet.";
 /// The range line and its card.
 pub fn range(lo: &str, hi: &str) -> String {
+    if lo == hi {
+        return format!("Works at about {lo}.");
+    }
     format!("Works from about {lo} to {hi}.")
 }
 pub const NO_RANGE: &str = "No working range yet: the cuts do not agree.";
+pub const NO_RANGE_YET: &str = "No working range yet: too few cuts so far.";
 pub const RANGE_HINT: &str = "The forces that should cut it cleanly, from what FlatCraft knows. Inside it, lower is gentler on the backing sheet and the blade.";
 /// The confidence line: "Dialled in · 12 cuts, 5 yours".
 pub fn confidence(word: &str, cuts: usize, yours: usize) -> String {
@@ -243,7 +248,7 @@ pub const DIALLED_IN_HINT: &str = "Your own cuts found both edges. This one is y
 pub const NO_SUGGESTION: &str =
     "FlatCraft has no numbers for this material on this machine yet. A force ladder finds them.";
 /// The other pools: their lines and card.
-pub const POOLS_HINT: &str = "Values for this material with another blade setting or another number of passes. The job uses the values above unless its step sets the blade or the passes itself.";
+pub const POOLS_HINT: &str = "Values for this material with another blade setting or another number of passes.\nThe job uses the values above unless its step sets the blade or the passes itself.";
 /// "With blade 3: speed 5, force 6, A few cuts".
 pub fn pool_line(what: &str, speed: &str, force: &str, word: &str) -> String {
     format!("{what}: speed {speed}, force {force}, {word}")
@@ -258,20 +263,20 @@ pub fn pool_what(depth: Option<u8>, passes: u32, depth_differs: bool) -> String 
     }
 }
 /// The card of the line that says the person's cuts disagree.
-pub const DISAGREE_HINT: &str = "Some of your cuts at the same force say different things. Something changed between them: a blade, a roll, the mat. FlatCraft trusts each of them a little less.";
+pub const DISAGREE_HINT: &str = "Some of your cuts at the same force say different things. FlatCraft trusts each of them a little less.\nSomething changed between them: a blade, a roll, the mat.";
 
 /// The buttons of the suggestion and their cards (spec Part 9).
 pub const LOWER: &str = "Lower";
 pub const STANDARD: &str = "Standard";
 pub const HIGHER: &str = "Higher";
-pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this step only. They set your machine's own force numbers, even when Materials shows grams.";
+pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this step only.\nThey set your machine's own force numbers, even when Materials shows grams.";
 pub const USE_THIS: &str = "Use this";
 pub const USE_THIS_HINT: &str =
     "Try the suggestion for this step. If it works, it becomes your setting.";
 /// What stands in Use this's place while the job cuts with the
 /// suggestion (no setting of your own yet), and its card.
 pub const IN_USE: &str = "In use";
-pub const IN_USE_HINT: &str = "The step cuts with this suggestion now: you have no setting of your own for this material on this machine yet. Rate a cut that worked and it becomes your setting.";
+pub const IN_USE_HINT: &str = "The step cuts with this suggestion now. Rate a cut that worked and it becomes your setting.\nYou have no setting of your own for this material on this machine yet.";
 
 /// The actions and their cards.
 pub const ACTIONS_TITLE: &str = "Actions";
@@ -282,20 +287,23 @@ pub const USE_IN_JOB_ALREADY: &str = "The step named at the top has this materia
 pub const SAVE_SETTING: &str = "Save as my setting";
 pub const SAVE_SETTING_HINT: &str = "Know a good setting already? Save it and FlatCraft uses it every time on this machine. No test cut needed.";
 pub const LADDER: &str = "Cut a force ladder";
-pub const LADDER_HINT: &str = "A row of small squares, each pressing a little harder. Rate them and FlatCraft learns which forces cut this material. Ten minutes now saves a roll later.";
+pub const LADDER_HINT: &str = "A row of small squares, each pressing a little harder. Rate them and FlatCraft learns which forces cut this material.\nTen minutes now saves a roll later.";
 pub const NARROW: &str = "Narrow it down";
 pub const NARROW_HINT: &str =
     "One more ladder with smaller steps around the edge that is still fuzzy.";
 /// [`LADDER`] and [`NARROW`] while the mat has no room for the ladder.
 pub const LADDER_NEW: &str = "Ladder in a new project";
-pub const LADDER_NEW_HINT: &str = "This mat has no free spot for the force ladder: a row of small squares, each pressing a little harder. So it goes into a new project with the same machine, mat and material. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
+pub const LADDER_NEW_HINT: &str = "Puts the force ladder into a new project, as this mat has no free spot. Nothing is cut before you press Send there.\nThe ladder is a row of small squares, each pressing a little harder. It has the same machine, mat and material. Load a spare piece there, then press Send. Your design stays open in its tab.";
 pub const NARROW_NEW: &str = "Narrow it in a new project";
-pub const NARROW_NEW_HINT: &str = "This mat has no free spot for one more ladder with smaller steps around the fuzzy edge. So it goes into a new project with the same machine, mat and material. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
+pub const NARROW_NEW_HINT: &str = "Puts one more ladder into a new project, as this mat has no free spot. Nothing is cut before you press Send there.\nIts steps are smaller, around the fuzzy edge. It has the same machine, mat and material. Load a spare piece there, then press Send. Your design stays open in its tab.";
 
 /// At the end of a ladder's card, when it uses another blade than the numbers
 /// beside it are for.
 pub fn ladder_uses(card: &str, blade: &str) -> String {
-    format!("{card} It uses the {blade}, the one picked for your step.")
+    crate::ui::groups::with_note(
+        card,
+        &format!(" It uses the {blade}, the one picked for your step."),
+    )
 }
 
 /// The force ladder's button for where it can go; `why` dims it.
@@ -328,10 +336,9 @@ fn either<'a>(
     super::super::materials::test_button(room, button(here), button(new))
 }
 pub const ADD_RESULT: &str = "Add a result...";
-pub const ADD_RESULT_HINT: &str =
-    "Write down a cut you made on your machine with another app. It counts as your own experience.";
+pub const ADD_RESULT_HINT: &str = "Writes down a cut you made on your machine with another app. It counts as your own experience.";
 pub const COPY: &str = "Make my own copy";
-pub const COPY_HINT: &str = "Makes a material of your own from this one, to change its facts. It borrows FlatCraft's numbers from the original until your own cuts say more.";
+pub const COPY_HINT: &str = "Makes a material of your own from this one, to change its facts.\nIt borrows FlatCraft's numbers from the original until your own cuts say more.";
 pub const EDIT: &str = "Edit...";
 pub const EDIT_HINT: &str = "Changes the name, brand, type or facts of your material.";
 pub const DELETE: &str = "Delete...";
@@ -367,7 +374,7 @@ pub fn for_blade(name: &str) -> String {
     format!("Numbers for the {name}")
 }
 pub const FOR_BLADE_TITLE: &str = "Which blade";
-pub const FOR_BLADE_HINT: &str = "Every blade needs its own force, so these numbers are for one blade. It is the one this material was last cut well with, else the one that was last in the machine. A step with Automatic as its blade cuts with it. Pick another blade for a step in Prepare.";
+pub const FOR_BLADE_HINT: &str = "Every blade needs its own force, so these numbers are for one blade.\nIt is the one this material was last cut well with, else the one that was last in the machine. A step with Automatic as its blade cuts with it. Pick another blade for a step in Prepare.";
 pub fn other_blade(shown: &str, step: &str) -> String {
     format!(
         "These numbers are for the {shown}, and this step cuts with the {step}. The force of one blade does not fit another. The Job card in Prepare shows the numbers of the {step}."
@@ -379,7 +386,8 @@ pub fn other_machine(machine: &str, job_machine: &str) -> String {
     )
 }
 /// Why "Narrow it down" is dimmed, for each reason of the engine.
-pub const NARROW_NO_DATA: &str = "FlatCraft has no force numbers for this material on this machine, so there is no edge to narrow. Pick a machine FlatCraft cuts with.";
+pub const NARROW_NO_MACHINE: &str = "FlatCraft has no force numbers for this machine, so there is no edge to narrow. Pick a machine FlatCraft cuts with.";
+pub const NARROW_NO_DATA: &str = "FlatCraft has no values for this material yet, so there is no edge to narrow. Cut and rate a force ladder first.";
 pub const NARROW_NO_LADDER: &str =
     "Cut and rate a force ladder first. Then FlatCraft knows which edge is still fuzzy.";
 pub const NARROW_RANGE_NARROW: &str =
@@ -388,7 +396,7 @@ pub const NARROW_EDGE_DONE: &str = "You already narrowed this edge with a ladder
 
 /// The facts and their cards.
 pub const FACTS_TITLE: &str = "Facts";
-pub const FACTS_HINT: &str = "What the material is: how thick, whether it sits on a backing sheet, how sticky the mat should be. FlatCraft uses these for the cut and its hints.";
+pub const FACTS_HINT: &str = "What the material is: how thick, whether it sits on a backing sheet, how sticky the mat should be.\nFlatCraft uses these for the cut and its hints.";
 pub const FACT_CUT: &str = "Cut";
 pub const FACT_CUT_HINT: &str =
     "How deep a cut goes: a kiss cut stops at the backing sheet, a through cut goes all the way.";
@@ -417,7 +425,7 @@ pub const NOTES_HINT: &str = "Your own notes on this material: where you bought 
 pub fn cuts_title(n: usize) -> String {
     format!("Cuts ({n})")
 }
-pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked in the toolbar, also cuts from other machines: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
+pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked in the toolbar.\nYours come first, then the reports that came with FlatCraft. Cuts from other machines are here too. The hidden ones wait folded at the end.";
 pub const NO_CUTS: &str = "No cuts here yet. Every legend starts with a test cut.";
 /// The fold of the hidden cuts: "3 hidden".
 pub fn hidden(n: usize) -> String {
@@ -431,7 +439,7 @@ pub const CUT_HINT: &str =
     "One rated cut: who cut it, when, how it went and its values in that machine's numbers.";
 /// The buttons of a cut and their cards.
 pub const LEAVE_OUT: &str = "Do not count this cut";
-pub const LEAVE_OUT_HINT: &str = "Leaves this cut of yours out of FlatCraft's suggestion, for a cut that went wrong for another reason. It stays in your log and in the number above.";
+pub const LEAVE_OUT_HINT: &str = "Leaves this cut of yours out of FlatCraft's suggestion, for a cut that went wrong for another reason.\nIt stays in your log and in the number above.";
 pub const PUT_BACK: &str = "Count this cut again";
 pub const PUT_BACK_HINT: &str = "Lets this cut of yours shape the suggestion again.";
 pub const HIDE_POINT: &str = "Hide this point";
@@ -474,6 +482,7 @@ pub fn ladder_added(name: &str) -> String {
 pub fn narrow_why(why: flatcraft_engine::materials::NarrowWhy) -> &'static str {
     use flatcraft_engine::materials::NarrowWhy;
     match why {
+        NarrowWhy::NoMachine => NARROW_NO_MACHINE,
         NarrowWhy::NoData => NARROW_NO_DATA,
         NarrowWhy::NoRatedLadder => NARROW_NO_LADDER,
         NarrowWhy::RangeNarrow => NARROW_RANGE_NARROW,
@@ -530,25 +539,26 @@ pub const FIT_ALL_HINT: &str = "Zooms and moves the graph so every area and ever
 /// The graph itself: its accessible name, its card title and card.
 pub const PLOT_NAME: &str = "Materials graph";
 pub const PLOT_TITLE: &str = "Graph";
-pub const PLOT_HINT: &str = "Speed runs across, force goes up in grams. Each shaded area is one type of material: where it and its products cut on this machine. Scroll or pinch to zoom, drag empty space to move around. Click an area or a mark to see its material on the right; right-click the mark of a cut for what you can do with it.";
+pub const PLOT_HINT: &str = "Speed runs across, force goes up in grams. Each shaded area is where one type of material cuts on this machine.\nScroll or pinch to zoom, drag empty space to move around. Click an area or a mark to see its material on the right; right-click the mark of a cut for what you can do with it.";
 /// The card of a type's area.
 pub fn envelope_hint(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!(
-        "Where this type and its products cut on {machine}: from the forces that work and the speeds of the cuts. Click to see it on the right."
+        "Where this type and its products cut on {machine}.\nIt comes from the forces that work and the speeds of the cuts. A click shows the type on the right."
     )
 }
 /// The axes: titles and cards.
 pub const AXIS_SPEED: &str = "Speed (mm/s)";
 pub const AXIS_SPEED_HINT: &str = "How fast the blade moves, in millimetres per second (mm/s). Slower cuts cleaner in thick or soft material.";
 pub const AXIS_FORCE: &str = "Force (g)";
-pub const AXIS_FORCE_HINT: &str = "How hard the blade presses, in grams (g). The steps up multiply instead of add, so thin paper and thick card both fit on one graph.";
+pub const AXIS_FORCE_HINT: &str = "How hard the blade presses, in grams (g).\nThe steps up multiply instead of add, so thin paper and thick card both fit on one graph.";
 /// "Cameo 2 force": the machine's own numbers on the right.
 pub fn axis_machine_force(short: &str, word: &str) -> String {
     format!("{short} {word}")
 }
 pub fn axis_machine_force_hint(short: &str, word: &str) -> String {
     format!(
-        "The same {word} in the {short}'s own numbers, the ones the job sets. Switch Units to g and mm/s to hide them and compare machines."
+        "The same {word} in the {short}'s own numbers, the ones the job sets.\nSwitch Units to g and mm/s to hide them and compare machines."
     )
 }
 /// "Cameo 2 speed": the machine's own numbers on the top.
@@ -585,7 +595,7 @@ pub fn unplaced(n: usize) -> String {
     };
     format!("{n} {cuts} not on the graph. {are} in Cuts on the right.")
 }
-pub const UNPLACED_HINT: &str = "Some cuts have no spot on the graph: a cut rated something else is not about force, and a cut from another machine without its speed in mm/s has no place across. The Cuts list on the right has them all.";
+pub const UNPLACED_HINT: &str = "Some cuts have no spot on the graph. The Cuts list on the right has them all.\nA cut rated something else is not about force, and a cut from another machine without its speed in mm/s has no place across.";
 /// The cards of the marks that are not cuts.
 pub const START_HERE_TITLE: &str = "Start here";
 pub const START_HERE_HINT: &str = "FlatCraft's suggestion for your next cut, from every rated cut it knows. The ring with a dot is the bullseye.";
@@ -642,7 +652,7 @@ pub const FORM_MEASURE_HINT: &str =
     "Write one number, or a range like 70-90. Leave it as it is to keep it.";
 pub const FORM_CUT: &str = "Cut";
 pub const FORM_BACKING: &str = "On a backing sheet";
-pub const FORM_BACKING_HINT: &str = "Tick it when the material sits on a backing sheet, like adhesive vinyl. Without one, FlatCraft warns about small pieces that would fall out, and its help for a bad cut takes it into account. How deep it cuts is the Cut field above.";
+pub const FORM_BACKING_HINT: &str = "Tick it when the material sits on a backing sheet, like adhesive vinyl.\nWithout one, FlatCraft warns about small pieces that would fall out, and its help for a bad cut takes it into account. How deep it cuts is the Cut field above.";
 pub const FORM_MAT_TACK: &str = "Mat tack";
 pub const FORM_MAT_TACK_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card that would shift.";
 pub const FORM_OVERCUT: &str = "Overcut (mm)";
@@ -650,9 +660,9 @@ pub const FORM_FROM_BACK: &str = "Cut from the back";
 /// The same word as the plotter preset's box (Machines, Presets).
 pub const FORM_STEADY: &str = "Steady feed";
 /// Added to the Steady feed card.
-pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1. Like a good bassline, you notice it most on the long runs.";
+pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1.";
 pub const FORM_NEW_KIND: &str = "This is a new kind of material, not a brand product";
-pub const FORM_NEW_KIND_HINT: &str = "Tick it for a material that is no brand product, like a paper you make yourself. It becomes a type of its own and starts from the closest type's values.";
+pub const FORM_NEW_KIND_HINT: &str = "Tick it for a material that is no brand product, like a paper you make yourself.\nIt becomes a type of its own and starts from the closest type's values.";
 pub const FORM_SAVE: &str = "Save material";
 pub const FORM_SAVE_HINT: &str = "Saves your material. It shows in the list with the yours badge, and FlatCraft keeps it in your own folder.";
 pub const FORM_CANCEL: &str = "Cancel";
@@ -734,7 +744,7 @@ pub const ADD_MACHINE_HINT: &str = "The machine you cut it on. Only your machine
 pub const ADD_BLADE: &str = "Blade";
 pub const ADD_BLADE_HINT: &str = "The blade you cut with. Every blade needs its own force, so the result counts for this one only.";
 pub const ADD_DEPTH: &str = "Blade depth";
-pub const ADD_DEPTH_HINT: &str = "The number on the blade's cap that you set for this cut: how far the blade sticks out. Leave it empty if you did not set one.";
+pub const ADD_DEPTH_HINT: &str = "The number on the blade's cap that you set for this cut: how far the blade sticks out.\nLeave it empty if you did not set one.";
 /// Why the blade depth is dimmed: the machine's blade sets it itself.
 pub fn depth_auto(blade: &str) -> String {
     format!("The {blade} has no numbered cap, so there is nothing to write here.")

@@ -31,9 +31,11 @@ use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
 use flatcraft_engine::machines::{self, Machine, MachineId, SaveTo};
+use flatcraft_engine::materials::{force_of, speed_of};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::start::{MAX_START_GAP_MM, Stay, wanted};
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -125,25 +127,27 @@ impl BarGroup {
     }
 
     /// The card of the group's footer and of its tile.
-    pub fn card(self) -> &'static str {
-        match self {
+    pub fn card(self) -> Cow<'static, str> {
+        let text = match self {
             BarGroup::Machine => {
-                "The machine this job goes to and the mat the material sits on. Click for where the job goes."
+                "The machine this job goes to and the mat the material sits on. A click shows where the job goes."
             }
             BarGroup::Material => {
-                "What you cut and how hard: the material, its speed, force and passes. Click for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
+                "What you cut and how hard: the material, its speed, force and passes.\nA click shows the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
             }
             BarGroup::Mirror => MIRROR_CARD,
             BarGroup::CutOrder => {
-                "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
+                "In which order the shapes are cut. A click compares the orders side by side in the simulation."
             }
             BarGroup::Weeding => {
-                "Extra cuts through the waste, so it peels off in small pieces after cutting (that is weeding): a box around your design and lines across the waste. Click for the box margin, one box per object and the line spacing."
+                let click = "A click shows all values.";
+                return groups::with_more(super::settings::WEEDING_HINT, click).into();
             }
             BarGroup::Show => {
-                "What the mat shows of the planned cut. It changes nothing in the cut itself. Click for the same switches with their names."
+                "What the mat shows of the planned cut. It changes nothing in the cut itself. A click shows the same switches with their names."
             }
-        }
+        };
+        text.into()
     }
 
     /// Its place in the bar's fold order: Show folds first, then Weeding,
@@ -295,7 +299,7 @@ fn signature(snap: &Snapshot) -> u64 {
 fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
     if matches!(mode, Mode::Collapsed | Mode::List) {
         let resp = groups::tile_of(ui, g.id(), g.icon(), g.title(), CUT_TOOLS_ROW);
-        groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
+        groups::card(&resp, g.title(), &card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| {
             super::theme::cut_selection(ui.visuals_mut());
             fields(ui, Mode::List, g, cx);
@@ -322,7 +326,7 @@ fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
             .rect;
         let resp = groups::footer_button(ui, g.id(), footer_title(g, cx.snap), top.width());
         set_name(ui, &resp, &footer_name(g));
-        groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
+        groups::card(&resp, g.title(), &card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| {
             super::theme::cut_selection(ui.visuals_mut());
             footer_list(ui, g, cx);
@@ -495,7 +499,7 @@ fn grid(ui: &mut Ui, mode: Mode, id: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// The machine's card in the bar.
-pub const MACHINE_CARD: &str = "Where this job goes: a plotter that cuts it, File Output that writes it as a file, an export for another program's cutting software, or a Simulator that plays it without cutting anything. The machine's plotter sets the speed and force ranges and the mats. Pick \"Add\" for a kind you have no machine of yet.";
+pub const MACHINE_CARD: &str = "Where this job goes: to a plotter that cuts it, into a file, or to a Simulator that plays it without cutting anything.\nThe machine's plotter sets the speed and force ranges and the mats. An export writes a file for another program's cutting software. Pick \"Add\" for a kind you have no machine of yet.";
 
 /// The heading of the simulators in the machine list.
 pub const SIMULATORS: &str = "SIMULATORS";
@@ -504,31 +508,34 @@ pub const SIMULATORS: &str = "SIMULATORS";
 pub const YOUR_MACHINES: &str = "YOUR MACHINES";
 
 /// The card of the simulators' heading.
-const SIMULATORS_CARD: &str = "A simulator plays the job of the plotter it is named after, with that plotter's ranges and settings. Nothing is cut and no file is written. There is one for every plotter model among your machines.";
+const SIMULATORS_CARD: &str = "A simulator plays the job of the plotter it is named after. Nothing is cut and no file is written.\nIt has that plotter's ranges and settings. There is one for every plotter model among your machines.";
 
 /// The card of the kinds to add.
-pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and FlatCraft adds a machine of that kind and picks it for this job. You can rename it later.";
+pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one to add it and use it for this job. You can rename it later.";
 
 /// The switch beside the Mat, only on a roll.
 pub const START: &str = "Start at the origin";
 
 /// Its card.
-pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted. All steps move together, and your objects in Layout stay where they are. Turn it off to cut everything where Layout shows it, for example on a roll that is partly used. After the job a vinyl cutter stops behind the last cut (a Silhouette goes back to the start). Some cutters begin the next job there, others at the old origin, so set the origin again before the next job. With the switch off, the head goes back to the start after the job, unless the roll comes from behind. Other programs call this Origin Point, and the other way WYSIWYG or Absolute.";
+pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted.\nYour objects in Layout stay where they are. Turn it off for a roll that is partly used. Set the origin again before the next job.";
 
 /// The project's own distance, in the Machine group's list.
 pub const START_GAP: &str = "Distance from the edge";
 
-/// Its card; `default` is the distance of Settings ("5 mm").
-pub fn start_gap_card(default: &str) -> String {
+/// Its card; `default` is the distance of Settings ("5 mm"). Where FlatCraft
+/// steers the blade, `ahead` is how far in the design lies with 0
+/// ("0.28 mm").
+pub fn start_gap_card(default: &str, ahead: Option<&str>) -> String {
+    let zero = match ahead {
+        Some(ahead) => format!(
+            "With 0 the design still lies {ahead} in, as the knife holder runs a little ahead of the tip."
+        ),
+        None => "0 starts right at the origin.".into(),
+    };
     format!(
-        "How much room stays between the edge of the roll and the first cut. Empty takes {default}, your default from Settings > Jobs. 0 starts right at the origin. More room only goes along the feed."
+        "How much room stays between the edge of the roll and the first cut.\nEmpty takes {default}, your default from Settings > Jobs. {zero} More room only goes along the feed."
     )
 }
-
-/// Added to the card where FlatCraft steers the blade; `{ahead}` is a
-/// length ("0.28 mm").
-pub const START_GAP_AHEAD: &str =
-    "The knife holder runs a little ahead of the tip, so with 0 the design still lies {ahead} in.";
 
 /// Why the distance is dimmed while the switch is off.
 pub const START_GAP_OFF: &str =
@@ -537,7 +544,7 @@ pub const START_GAP_OFF: &str =
 /// Added to the card when the job leaves less room than wanted.
 pub fn start_gap_smaller(wanted: &str, along: &str, across: &str) -> String {
     format!(
-        "There is no room for {wanted} with this job. The first cut lies {along} from the start of the roll and {across} from its side."
+        "No room for {wanted}: the first cut lies {along} from the start and {across} from the side."
     )
 }
 
@@ -554,11 +561,14 @@ pub fn line_description(preset: &str) -> String {
 
 /// The card of a preset that a pick gives to `machine`.
 pub fn pick_card(machine: &str, preset: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
+    let preset = crate::ui::groups::kept(preset);
     format!("{machine} works with {preset} from now on. Jobs you sent already stay as they are.")
 }
 
 /// The card of the preset `machine` uses already.
 pub fn in_use_card(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!("{machine} uses this preset now. Pick it and this job goes there.")
 }
 
@@ -613,8 +623,17 @@ fn start_why(snap: &Snapshot) -> Option<String> {
 /// The switch's card, with what keeps the job where it is.
 pub(super) fn start_card(snap: &Snapshot) -> String {
     match snap.start_stay {
-        Some(stay @ (Stay::Nothing | Stay::TooLarge(_))) => {
-            format!("{START_CARD}\n\n{}", stay.why().unwrap_or_default())
+        Some(stay @ Stay::TooLarge(large)) => {
+            // By how much shows at once, what to do is the rest. The sizes
+            // are in the hint of the Plan panel.
+            let why = stay.why().unwrap_or_default();
+            let too = why.split_once(". ").map_or(why.as_str(), |(too, _)| too);
+            let card = groups::with_more(START_CARD, &large.advice());
+            groups::with_note(&card, &format!("\n\n{too}."))
+        }
+        Some(stay @ Stay::Nothing) => {
+            let why = stay.why().unwrap_or_default();
+            groups::with_note(START_CARD, &format!("\n\n{why}"))
         }
         _ => START_CARD.into(),
     }
@@ -641,7 +660,9 @@ fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
     let mm = |v: f64| format!("{} mm", super::tools::trim_number(v));
     let default = f64::from_bits(snap.roll_gap);
     let own = snap.job.start_gap_mm;
-    let mut card = start_gap_card(&mm(default));
+    let ahead =
+        (snap.place.start.as_ref()).and_then(|s| (s.ahead_mm > 0.0).then(|| mm(s.ahead_mm)));
+    let mut card = start_gap_card(&mm(default), ahead.as_deref());
     if let Some(start) = &snap.place.start {
         let (along, across) = wanted(&snap.job, default);
         // The one of the two that did not fit.
@@ -649,11 +670,7 @@ fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
         let missed = short(start.along_mm, along).or_else(|| short(start.across_mm, across));
         if let Some(missed) = missed {
             let real = start_gap_smaller(&mm(missed), &mm(start.along_mm), &mm(start.across_mm));
-            card = format!("{card} {real}");
-        }
-        if start.ahead_mm > 0.0 {
-            let ahead = START_GAP_AHEAD.replace("{ahead}", &mm(start.ahead_mm));
-            card = format!("{card} {ahead}");
+            card = crate::ui::groups::with_note(&card, &format!(" {real}"));
         }
     }
     let card = calc::with_hint(&card, Kind::Length);
@@ -765,7 +782,10 @@ pub fn machine_and_preset(snap: &Snapshot) -> String {
 
 /// The card of the Machine combo, here and on Layout's Job card.
 pub fn machine_card_now(snap: &Snapshot) -> String {
-    format!("{MACHINE_CARD} Now: {}.", machine_and_preset(snap))
+    crate::ui::groups::with_note(
+        MACHINE_CARD,
+        &format!(" Now: {}.", machine_and_preset(snap)),
+    )
 }
 
 /// What the closed list says in a combo box `width` wide, for a machine
@@ -820,21 +840,25 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
         .iter()
         .find(|p| p.id == m.profile_id)
         .map_or(m.profile_id.as_str(), |p| p.name.as_str());
+    let preset = groups::kept(preset);
+    let name = groups::kept(&m.name);
     let saves = match &m.saving() {
         SaveTo::Ask => " It asks where to save at every send.".to_string(),
-        SaveTo::Remember(Some(p)) => format!(" It saves into {}.", p.display()),
+        SaveTo::Remember(Some(p)) => format!(
+            " It saves into {}.",
+            crate::ui::groups::kept(&p.display().to_string())
+        ),
         SaveTo::Remember(None) => String::new(),
     };
     if let Some(own) = design_preset(m, snap) {
-        return format!(
-            "Your machine {}. This design writes its file with the plotter preset {own}.{saves} Pick the machine to go back to {preset}.",
-            m.name
-        );
+        let own = groups::kept(own);
+        let card = format!("Your machine {name}. Pick it to go back to its preset {preset}.");
+        let now = format!(" This design writes its file with the plotter preset {own}.");
+        return groups::with_note(&groups::with_note(&card, &now), &saves);
     }
-    format!(
-        "Your machine {}. It uses the plotter preset {preset}.{saves} Pick it and this job goes there.",
-        m.name
-    )
+    let card = format!("Your machine {name}. Pick it and this job goes there.");
+    let now = format!(" It uses the plotter preset {preset}.");
+    groups::with_note(&groups::with_note(&card, &now), &saves)
 }
 
 /// The preset of the design that machine `m` writes its file with, by its
@@ -1046,7 +1070,7 @@ pub fn machine_list(
                     groups::card(
                         &r,
                         &p.name,
-                        "Plays this job as that plotter would cut it: nothing is cut and no file is written. Handy to check the cut before the real thing.",
+                        "Plays this job as that plotter would cut it. Nothing is cut and no file is written. Handy to check the cut first.",
                         None,
                         true,
                     );
@@ -1067,7 +1091,7 @@ pub fn machine_list(
                     groups::card(
                         &r,
                         &add,
-                        &format!("Adds a machine called {} and picks it for this job. You can rename it later.", p.name),
+                        &format!("Adds a machine called {} and picks it for this job. You can rename it later.", groups::kept(&p.name)),
                         usb.then_some(super::manage_machines::USB_WHY),
                         true,
                     );
@@ -1143,7 +1167,7 @@ fn step_cap(snap: &Snapshot) -> Option<u8> {
 
 /// The blade depth the Material group shows: the step's own setting, else
 /// the depth the material resolved to, only for a plotter whose blade depth is set by
-/// hand (no automatic blade). A pen step shows it dimmed
+/// hand (no automatic blade) on a cap with numbers. A pen step shows it dimmed
 /// ([`blade_why`]).
 pub fn blade_text(snap: &Snapshot) -> Option<String> {
     let p = snap.plotter.as_ref()?;
@@ -1154,6 +1178,9 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
         return Some(n.to_string());
     }
     let m = snap.material.as_ref()?;
+    if m.no_cap {
+        return None;
+    }
     Some(
         m.blade_depth
             .map_or_else(|| "not known".to_string(), |d| format!("blade {d}")),
@@ -1170,10 +1197,10 @@ pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// The card of the Blade line while it shows the material's suggestion.
-pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Layout; Materials shows the material's values with each blade setting.";
+pub const BLADE_CARD: &str = "How deep to set the blade by hand, as the material suggests. Turn the blade's cap to this number before you cut.\nIt is your setting for the material, else FlatCraft's suggestion. For another depth in one step, set the step's blade setting in Layout. Materials shows the material's values with each blade setting.";
 
 /// The card of the Blade line while it shows the step's own setting.
-pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Layout, in the step's settings, or pick From the material there.";
+pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand for this step. Turn the blade's cap to this number before you cut.\nThis step has its own blade setting; change it in Layout, in the step's settings, or pick From the material there.";
 
 /// The card of the Blade line: whose number it shows.
 pub fn blade_card(snap: &Snapshot) -> &'static str {
@@ -1232,7 +1259,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ui.end_row();
         } else if let Some(blade) = blade_text(snap) {
             let card = match &snap.tool.only {
-                Some(only) => format!("{} {only}", blade_card(snap)),
+                Some(only) => crate::ui::groups::with_note(blade_card(snap), &format!(" {only}")),
                 None => blade_card(snap).to_string(),
             };
             let card = card.as_str();
@@ -1320,8 +1347,11 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     };
     // Unset, a field shows what the step cuts with: for passes that is
     // its own pool's value (a step with its own blade setting), as in the
-    // Job panel; the change dot still compares with the material's own.
+    // Job panel; the change dot still compares with the material's own. A
+    // pen draws with its own speed and force.
     let unset = |i: usize| match (i, &values) {
+        (0, Some((_, m))) => Some(f64::from(speed_of(&step, m))),
+        (1, Some((_, m))) => Some(f64::from(force_of(&step, m))),
         (2, Some((_, m))) => Some(f64::from(m.passes)),
         _ => None,
     };
@@ -1375,7 +1405,13 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         let against = pen.unwrap_or(("the material", preset));
                         let n = bar_number(ui, name, setting, value, against, range, note);
                         if let Some(v) = n.set {
-                            set.push((key, v));
+                            let value = match v {
+                                Some(n) => json!(n.round() as u32),
+                                // The arrow: null removes this override only.
+                                None if setting == Setting::Passes => serde_json::Value::Null,
+                                None => snap.tool.reset_to(&step, Some(against.1 as u8)),
+                            };
+                            set.push((key, value));
                         }
                         if let Some(o) = n.over {
                             over = Some((o, range.1));
@@ -1407,12 +1443,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             speed: top as u32,
         });
     }
-    for (key, v) in set {
-        // null removes this override only.
-        let value = match v {
-            Some(n) => json!(n.round() as u32),
-            None => serde_json::Value::Null,
-        };
+    for (key, value) in set {
         cx.run(
             "job.set_overrides",
             job::with_step(snap, json!({ key: value })),
@@ -1472,10 +1503,9 @@ pub fn bar_number(
 ) -> BarNumber {
     let shown = value.or(unset).unwrap_or(preset);
     let changed = value.is_some_and(|v| v != preset);
-    let card = format!(
-        "{} From {lo} to {hi}. {}",
-        setting.card(),
-        calc::hint(Kind::Plain)
+    let card = calc::with_hint(
+        &crate::ui::groups::with_note(setting.card(), &format!(" From {lo} to {hi}.")),
+        Kind::Plain,
     );
     label(ui, label_text, &card, None);
     let mut out = None;
@@ -1531,11 +1561,11 @@ pub fn bar_number(
 // ---------------------------------------------------------------- mirror
 
 /// The Mirror group's card.
-pub const MIRROR_CARD: &str = "How the cut is mirrored (flipped left to right) for material cut from the back, like iron-on vinyl, which lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
+pub const MIRROR_CARD: &str = "Mirrors the cut (flips it left to right) for material cut from the back, like iron-on vinyl.\nSuch material lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. A click shows what the job's materials need.";
 
 /// The Mirror group's card on an export machine: its file is written the
 /// right way round.
-pub const MIRROR_EXPORT_CARD: &str = "How material cut from the back, like iron-on vinyl, is mirrored (flipped left to right). This machine writes a file for another app, and the file is written the right way round: turn on Mirror in that app before you cut. The Layout canvas stays the right way round.";
+pub const MIRROR_EXPORT_CARD: &str = "This machine writes the file the right way round: for iron-on vinyl and the like, turn on Mirror in the other app before you cut.\nMaterial cut from the back must be cut mirrored (flipped left to right). The Layout canvas stays the right way round.";
 
 /// True when the snapshot's machine writes a file for another app.
 fn exports(snap: &Snapshot) -> bool {
@@ -1546,9 +1576,9 @@ fn exports(snap: &Snapshot) -> bool {
 
 /// The card of a group's footer and tile for `snap`: Mirror says on an
 /// export machine that the file is not flipped.
-pub fn card_of(g: BarGroup, snap: &Snapshot) -> &'static str {
+pub fn card_of(g: BarGroup, snap: &Snapshot) -> Cow<'static, str> {
     if g == BarGroup::Mirror && exports(snap) {
-        MIRROR_EXPORT_CARD
+        MIRROR_EXPORT_CARD.into()
     } else {
         g.card()
     }
@@ -1567,11 +1597,11 @@ pub const MIRROR_EACH_GROUP: &str = "Each group in place";
 pub const MIRROR_USUAL: &str = "Whole layout (usual)";
 
 /// The card of Off.
-pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it on the Layout canvas. Use it for material cut face up, or when you mirrored the design by hand.";
+pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it in Layout. Use it for material cut face up, or when you mirrored the design by hand.";
 /// The card of Whole layout.
-pub const MIRROR_LAYOUT_CARD: &str = "Flips the whole cut left to right across its middle, so it reads right once ironed on. Layers of several steps keep their places to each other. The usual choice.";
+pub const MIRROR_LAYOUT_CARD: &str = "Flips the whole cut left to right across its middle, so it reads right once ironed on. The usual choice.\nLayers of several steps keep their places to each other.";
 /// The card of Each group in place.
-pub const MIRROR_EACH_GROUP_CARD: &str = "Flips each group, and each object in no group, across its own middle, so each stays where it is. Use it when the pieces go on separate scraps of material.";
+pub const MIRROR_EACH_GROUP_CARD: &str = "Flips each group, and each object in no group, across its own middle, so each stays where it is.\nUse it when the pieces go on separate scraps of material.";
 
 /// One choice of the Mirror group: the answer, the button, its icon and
 /// its card.
@@ -1791,32 +1821,26 @@ fn card_with_reset(
 ) -> bool {
     let reset_name = format!("Reset {}", title.to_lowercase());
     let mut clicked = false;
-    for tip in [
-        egui::Tooltip::for_enabled(r),
-        egui::Tooltip::for_disabled(r),
-    ] {
-        tip.show(|ui| {
-            let t = Tokens::of(ui.visuals());
-            groups::card_ui(ui, title, card, None);
-            if let Some(note) = note {
-                ui.label(RichText::new(note).color(t.warn_text));
+    groups::card_with(r, title, card, |ui| {
+        let t = Tokens::of(ui.visuals());
+        if let Some(note) = note {
+            ui.label(RichText::new(note).color(t.warn_text));
+        }
+        if let Some(reset) = &reset {
+            ui.label(
+                RichText::new(format!(
+                    "Changed: {}. The orange dot marks a changed value.",
+                    reset.says
+                ))
+                .color(t.text_dim),
+            );
+            let b = ui.button(format!("Back to {}", reset.value));
+            set_name(ui, &b, &reset_name);
+            if b.clicked() {
+                clicked = true;
             }
-            if let Some(reset) = &reset {
-                ui.label(
-                    RichText::new(format!(
-                        "Changed: {}. The orange dot marks a changed value.",
-                        reset.says
-                    ))
-                    .color(t.text_dim),
-                );
-                let b = ui.button(format!("Back to {}", reset.value));
-                set_name(ui, &b, &reset_name);
-                if b.clicked() {
-                    clicked = true;
-                }
-            }
-        });
-    }
+        }
+    });
     clicked
 }
 
@@ -1979,12 +2003,12 @@ const SWITCHES: [Switch; 6] = [
     Switch {
         name: SHOW_NAMES[3],
         icon: WEED_PATHS_ICON,
-        card: "Shows the weed box and weed lines on the mat, dashed blue: extra cuts through the waste so it peels off easily. This switch only shows or hides them here and never changes the cut. Turn weeding on or off in the Weeding group.",
+        card: "Shows the weed box and weed lines on the mat, dashed blue. This switch never changes the cut.\nThey are extra cuts through the waste, so it peels off easily. Turn weeding on or off in the Weeding group.",
     },
     Switch {
         name: SHOW_NAMES[4],
         icon: Icon::Layers,
-        card: "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting in Layout decides it.",
+        card: super::tools::KEPT_WASTE_CARD,
     },
     Switch {
         name: SHOW_NAMES[5],
@@ -2130,8 +2154,9 @@ pub const EDIT_MATERIAL: &str = "Open in Materials...";
 
 /// The card of [`EDIT_MATERIAL`] for the material `name`.
 pub fn edit_material_card(name: &str) -> String {
+    let name = crate::ui::groups::kept(name);
     format!(
-        "Opens {name} in Materials: your setting, what FlatCraft suggests and how sure it is, its tips and your notes. Make your own copy there to change its facts."
+        "Opens {name} in Materials: your setting, what FlatCraft suggests and how sure it is, its tips and your notes.\nMake your own copy there to change its facts."
     )
 }
 
@@ -2468,7 +2493,7 @@ pub fn export_software(vendor: &str) -> Option<&'static str> {
 }
 
 /// The card of a value an export machine does not use.
-pub const EXPORT_CARD: &str = "This machine writes a file for another program's cutting software. FlatCraft exports only the shapes, so the material and its speed, force and passes do not change the file.";
+pub const EXPORT_CARD: &str = "This machine writes a file for another program's cutting software. The material and its speed, force and passes do not change the file.";
 
 /// A cut value an HPGL machine may leave to the cutter's panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

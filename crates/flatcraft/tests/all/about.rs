@@ -78,7 +78,7 @@ fn about_shows_the_credits() {
     ] {
         h.get_by_label(text);
     }
-    assert_eq!(about::MOTTO, "Number 5 Is Alive!");
+    assert_eq!(about::MOTTO, "I love it when a plan comes together.");
     assert!(about::MADE_FOR.contains("Jordi Böhme"));
     assert!(about::MADE_FOR.contains("MPL-2.0"));
     h.get_by_role_and_label(Role::Link, about::LICENSES);
@@ -486,6 +486,15 @@ fn speed_above_the_maximum_goes_to_eleven() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    // A material that is not at the top speed already.
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
@@ -574,6 +583,15 @@ fn speed(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
 fn eleven_shown(dir: &tempfile::TempDir) -> (AppHarness, flatcraft_mcp::SharedSession) {
     let s = session(dir);
     import_square(&s);
+    // A material that is not at the top speed already.
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
     select_none(&s);
     let mut h = harness(dir, s.clone(), false);
     to_layout(&mut h);

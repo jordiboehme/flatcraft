@@ -19,19 +19,19 @@ pub const HEADING: &str = "Different from your last good cut";
 /// (`Preferences.hidden_tips`).
 pub const LAST_GOOD_TIP: &str = "plan.last_good";
 /// The hover card of [`HEADING`].
-pub const HEADING_CARD: &str = "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut.";
+pub const HEADING_CARD: &str = "Compares these values with your newest cut of this material on this machine that you rated Worked.\nA kiss cut is compared with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut.";
 /// The button that puts the last good values back.
 pub const USE: &str = "Use those";
 /// The hover card of [`USE`] on a step (no job to send again).
-pub const USE_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo. Handy when something changed by accident, or when you want what worked last time.";
+pub const USE_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo.\nHandy when something changed by accident, or when you want what worked last time.";
 /// The hover card of [`USE`] on a step of an HPGL cutter (now or in the
 /// last good cut): force and speed never go back (ruling X2).
-pub const USE_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo. Force and speed stay with the cutter.";
+pub const USE_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo.\nForce and speed stay with the cutter.";
 /// The hover card of [`USE`] in the start check.
-pub const USE_CHECK_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This card goes, and a new one with those values shows once the job, now at the end of this machine's line, has its turn. Nothing is cut until you start it.";
+pub const USE_CHECK_CARD: &str = "Puts the values of your last good cut back on the design and sends it again. Nothing is cut until you start it.\nThese are force, speed, passes and blade depth, as one change you can undo. This card goes, and a new one shows once the job, now at the end of this machine's line, has its turn.";
 /// The hover card of [`USE`] in the start check of an HPGL cutter (now or
 /// in the last good cut): force and speed never go back (ruling X2).
-pub const USE_CHECK_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter.";
+pub const USE_CHECK_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design and sends it again.\nIt is one step you can undo. Force and speed stay with the cutter.";
 /// Why [`USE`] is dimmed: a one-off send (Send selected only, Cut the
 /// test).
 pub const ONE_OFF_WHY: &str = "This job has only part of the design. Change the values in the Plan panel, then send that part again.";
@@ -69,6 +69,8 @@ pub const BLADE_DIFFERS_WHY: &str = "The blade differs from your last good cut, 
 /// Why [`USE`] is dimmed: the document of the job is closed.
 pub const DOC_CLOSED_WHY: &str =
     "The document of this job is closed. Open it to change its values.";
+/// Why [`USE`] is dimmed: the job was cut together from the cut list.
+pub const JOINED_WHY: &str = "This job was cut together from your cut list, so it has no single project to change. To use other values, cancel it, change them in the project of each design and put the designs on the cut list again.";
 /// Why [`USE`] is dimmed: only the preset's `VS` differs (an HPGL cutter),
 /// and nothing of the step can go back.
 pub const USE_PRESET_WHY: &str = "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Machines, under Presets.";

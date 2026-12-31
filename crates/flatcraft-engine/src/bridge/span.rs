@@ -19,6 +19,7 @@
 //! a sheet of many letters runs booleans on the letters under it only.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use flatcraft_core::document::{CutMode, KeepMode, ObjectId};
 use i_overlay::core::fill_rule::FillRule;
@@ -32,7 +33,7 @@ use kurbo::Rect;
 
 use crate::cutgeom::cross::BoxGrid;
 use crate::cutgeom::hairs::without_hairs;
-use crate::cutgeom::{Contour, CutGeometry};
+use crate::cutgeom::{Contour, CutGeometry, for_overlay};
 use crate::job::JobObject;
 
 /// How far a span is grown to find the kept material it touches, mm.
@@ -62,7 +63,9 @@ pub fn band(points: &[[f64; 2]], width_mm: f64) -> Vec<Contour> {
     if points.len() < 2 || width_mm.is_nan() || width_mm <= 0.0 {
         return Vec::new();
     }
-    let line: Contour = points.to_vec();
+    let Some(line) = for_overlay(&[points.to_vec()]).first().cloned() else {
+        return Vec::new();
+    };
     line.stroke(
         StrokeStyle::new(width_mm).line_join(LineJoin::Round(ARC_STEP)),
         false,
@@ -117,6 +120,7 @@ fn overlay_with(
     rule: OverlayRule,
     fill: FillRule,
 ) -> Vec<Shape> {
+    let (subj, clip) = (&*for_overlay(subj), &*for_overlay(clip));
     if subj.is_empty() && !matches!(rule, OverlayRule::Union | OverlayRule::Xor) {
         return Vec::new();
     }
@@ -140,12 +144,14 @@ pub(crate) fn overlaps(a: &[Contour], b: &[Contour]) -> bool {
         (Some(x), Some(y)) if boxes_meet(x, y) => {}
         _ => return false,
     }
+    #[cfg(test)]
+    tests::OVERLAPPED.with(|n| n.set(n.get() + a.len() + b.len()));
     !overlay(a, b, OverlayRule::Intersect).is_empty()
 }
 
 /// `shape` grown by `by` mm, with round corners.
 pub(crate) fn grow(shape: &[Contour], by: f64) -> Vec<Contour> {
-    let shape: Shape = shape.to_vec();
+    let shape: Shape = for_overlay(shape).into_owned();
     shape
         .outline(&OutlineStyle::new(by).line_join(LineJoin::Round(ARC_STEP)))
         .into_iter()
@@ -191,6 +197,25 @@ pub struct ObjectWaste {
     pub any: Vec<Shape>,
     /// The box of its rings.
     pub box_: Rect,
+    /// The boxes of `odd`.
+    odd_boxes: Arc<BoxGrid>,
+}
+
+impl ObjectWaste {
+    /// True if `shape` shares some area with what its rings enclose. Only
+    /// the shapes beside it are looked at: a page can have thousands.
+    pub(crate) fn overlaps(&self, shape: &[Contour]) -> bool {
+        let Some(b) = contours_box(shape) else {
+            return false;
+        };
+        let mut beside = Vec::new();
+        self.odd_boxes.query(b, |i| beside.push(i));
+        beside.sort_unstable();
+        let beside: Vec<Contour> = (beside.iter().flat_map(|i| &self.odd[*i]))
+            .cloned()
+            .collect();
+        overlaps(shape, &beside)
+    }
 }
 
 /// The waste of a cut before any bridge, per object (see the module
@@ -274,11 +299,14 @@ impl Waste {
                     c
                 })
                 .collect();
+            let odd = overlay_eo(&rings);
+            let odd_boxes = BoxGrid::new(odd.iter().map(|s| contours_box(s)).collect());
             let w = ObjectWaste {
                 keep: o.keep,
                 counted,
                 frozen: o.test_pattern.is_some() || o.cut.mode == CutMode::VisibleOutline,
-                odd: overlay_eo(&rings),
+                odd,
+                odd_boxes: Arc::new(odd_boxes),
                 any: overlay(&positive, &[], OverlayRule::Subject),
                 box_,
             };
@@ -377,7 +405,7 @@ impl Waste {
             };
             let owner = owners_of_pieces
                 .iter()
-                .find(|(_, w)| boxes_meet(w.box_, b) && overlaps(&s, &flat(&w.odd)))
+                .find(|(_, w)| boxes_meet(w.box_, b) && w.overlaps(&s))
                 .map_or(Owner::Sheet, |(id, _)| Owner::Piece(*id));
             comps.push((owner, b));
             kept.push(s);
@@ -518,7 +546,7 @@ pub fn spans(points: &[[f64; 2]], band: &[Contour], width_mm: f64, waste: &Waste
                             let (id, w) = waste.at(k);
                             if w.keep != KeepMode::Stencil
                                 && boxes_meet(w.box_, gb)
-                                && overlaps(&t, &flat(&w.odd))
+                                && w.overlaps(&t)
                                 && !on.contains(&k)
                             {
                                 on.push(k);
@@ -536,7 +564,7 @@ pub fn spans(points: &[[f64; 2]], band: &[Contour], width_mm: f64, waste: &Waste
             if !boxes_meet(w.box_, gb) {
                 continue;
             }
-            let under = || overlaps(&s, &flat(&w.odd));
+            let under = || w.overlaps(&s);
             if w.frozen && frozen.is_none() && (on.contains(&k) || under()) {
                 frozen = Some(if waste.patterns.contains(&id) {
                     Dropped::TestPattern
@@ -808,9 +836,22 @@ pub(crate) mod tests {
         /// How many objects [`super::Waste::near`] worked on, on this
         /// thread.
         pub(crate) static NEAR_OBJECTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How many contours [`super::overlaps`] compared, on this thread.
+        pub(crate) static OVERLAPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// The square from `(x0, y0)` to `(x1, y1)`.
+    #[test]
+    fn a_point_that_is_no_number_stops_nothing_here() {
+        let bad = crate::cutgeom::tests::with_bad_points();
+        assert_eq!(overlay(&bad, &[], OverlayRule::Subject).len(), 3);
+        assert_eq!(grow(&bad, 1.0).len(), 3);
+        for line in &bad {
+            band(line, 2.0);
+        }
+        assert!(!band(&bad[1], 2.0).is_empty() && band(&bad[3], 2.0).is_empty());
+    }
+
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> {
         vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
     }
@@ -955,6 +996,28 @@ pub(crate) mod tests {
             y += 0.5;
         }
         assert!(checked > 100 && kept_seen > 0, "{checked} {kept_seen}");
+    }
+
+    /// A page of a pattern has thousands of letters in one object: each is
+    /// compared with what is beside it, not with all others.
+    #[test]
+    fn many_shapes_of_one_object_are_not_compared_with_each_other() {
+        let mut doc = doc();
+        let rings: Vec<_> = (0..900)
+            .map(|i| {
+                let (x, y) = (f64::from(i % 30) * 3.0, f64::from(i / 30) * 3.0);
+                square(x, y, x + 2.0, y + 2.0)
+            })
+            .collect();
+        let id = add(&mut doc, &rings, KeepMode::Pieces);
+        let (objects, cut) = built(&doc);
+        let waste = Waste::of(&objects, &cut);
+        OVERLAPPED.with(|n| n.set(0));
+        let near = waste.near(waste.sheet);
+        assert_eq!(near.comps.len(), 900);
+        assert!(near.comps.iter().all(|(o, _)| *o == Owner::Piece(id)));
+        let compared = OVERLAPPED.with(std::cell::Cell::get);
+        assert!(compared <= 900 * 4, "{compared}");
     }
 
     /// The rounding of the booleans does not change the order of the spans.

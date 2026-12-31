@@ -7,21 +7,28 @@
 //!   names its file in the archive (`"file": "sources/<sha256>.<ext>"`)
 //!   instead of holding the bytes;
 //! - `sources/<sha256>.<ext>`: each source file as raw bytes, once per
-//!   content, so linked copies and duplicates share one entry. SVG is
-//!   deflated; PDF and pictures (PNG, JPEG, WebP, GIF) are stored as they
-//!   are;
+//!   content, so linked copies, duplicates and the pages of one PDF share
+//!   one entry. SVG and DXF are deflated; PDF and pictures (PNG, JPEG,
+//!   WebP, GIF) are stored as they are;
 //! - `thumbnail.png` (optional): a picture of the mat with its objects,
 //!   [`THUMBNAIL_PX`] on the larger side, for the Start page.
 //!
-//! [`FORMAT_VERSION`] 1 is the only version until the first release: a
-//! newer version is refused, and plain-JSON projects of development
-//! builds are refused with a message of their own.
+//! Two format versions are read. A project is written as version 1
+//! ([`BASE_FORMAT_VERSION`], what every FlatCraft since 0.1.0 reads) as
+//! long as version 1 can say all of it, and as version 2
+//! ([`FORMAT_VERSION`], new in 0.6.0) when it holds what an older
+//! FlatCraft would show wrongly: a PDF page after the first, a PDF page in
+//! the size of its unit, a DXF drawing, or a group that arranges by shape
+//! ([`format_version_of`]). A newer version is refused, and plain-JSON
+//! projects of development builds are refused with a message of their own.
 //!
 //! New fields that an older FlatCraft can do without keep version 1: it
 //! reads the file and drops what it does not know on save. A step's
 //! `material_colour` (new in 0.4.0) is one of them, an object's
 //! `handwriting` another: its strokes are its source, so an older
 //! FlatCraft still draws them, and only the words are lost if it saves.
+//! The `hand` of a handwriting is one too: without it the hand is found by
+//! what the lines say wrote them, or it is not known.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};
@@ -31,10 +38,14 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::document::{Document, ObjectId, Source};
+use crate::document::{Document, ObjectId, Source, Step};
 use crate::limits;
 
-pub const FORMAT_VERSION: u32 = 1;
+/// The newest format version, and the newest one that is read.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// The version of a project that needs nothing newer.
+pub const BASE_FORMAT_VERSION: u32 = 1;
 
 /// The content of the `mimetype` entry.
 pub const MIMETYPE: &str = "application/vnd.flatcraft+zip";
@@ -76,7 +87,7 @@ pub enum ProjectError {
     )]
     NewerFormat { found: u32, supported: u32 },
     #[error(
-        "The project file is not valid: its format version is {found}, and this FlatCraft reads version {supported}."
+        "The project file is not valid: its format version is {found}, and this FlatCraft reads versions 1 to {supported}."
     )]
     UnknownFormat { found: String, supported: u32 },
     #[error(
@@ -201,7 +212,7 @@ impl Archive {
         json.push(b'\n');
         z.write_all(&json)?;
         for (name, bytes) in &self.sources {
-            let method = if name.ends_with(".svg") {
+            let method = if name.ends_with(".svg") || name.ends_with(".dxf") {
                 Deflated
             } else {
                 Stored
@@ -475,9 +486,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn source_bytes(source: &Source) -> &Arc<[u8]> {
     match source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            bytes
-        }
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => bytes,
     }
 }
 
@@ -487,6 +499,7 @@ fn source_ext(source: &Source) -> &'static str {
     match source {
         Source::Svg { .. } => "svg",
         Source::Pdf { .. } => "pdf",
+        Source::Dxf { .. } => "dxf",
         Source::Raster { bytes, .. } => {
             let b: &[u8] = bytes;
             if b.starts_with(b"\x89PNG") {
@@ -521,6 +534,28 @@ fn claimed_sha(file: &str) -> Option<&str> {
 }
 
 // ---------------------------------------------------------------- save
+
+/// The format version `doc` is written as: the oldest one that says all of
+/// it.
+pub fn format_version_of(doc: &Document) -> u32 {
+    let newer = doc.objects.iter().any(|o| match &o.source {
+        Source::Pdf {
+            page, real_size, ..
+        } => *page > 0 || *real_size,
+        Source::Dxf { .. } => true,
+        Source::Svg { .. } | Source::Raster { .. } => false,
+    });
+    let by_shape = doc.groups.iter().any(|g| {
+        g.auto_arrange
+            .as_ref()
+            .is_some_and(|a| a.by_shape() || !a.turned_180.is_empty() || !a.turned_270.is_empty())
+    });
+    if newer || by_shape {
+        FORMAT_VERSION
+    } else {
+        BASE_FORMAT_VERSION
+    }
+}
 
 /// Writes the project crash-safely ([`crate::fsio::write_atomic`]: a new
 /// temp file in the same folder, synced, then renamed over `path`),
@@ -562,7 +597,7 @@ pub fn to_archive(doc: &Document, thumbnail: Option<&[u8]>) -> Result<Archive, P
 pub fn to_value(doc: &Document) -> Result<serde_json::Value, ProjectError> {
     use serde_json::{Map, Value};
     let mut value = serde_json::to_value(doc)?;
-    value["format_version"] = FORMAT_VERSION.into();
+    value["format_version"] = format_version_of(doc).into();
     let first = doc.first_step();
     if doc.step_view.active == first
         && doc.step_view.hidden.is_empty()
@@ -732,7 +767,10 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
         ..
     } = archive;
     match value.get("format_version") {
-        Some(v) if v.as_u64() == Some(u64::from(FORMAT_VERSION)) => {}
+        Some(v)
+            if v.as_u64().is_some_and(|n| {
+                (u64::from(BASE_FORMAT_VERSION)..=u64::from(FORMAT_VERSION)).contains(&n)
+            }) => {}
         Some(v) if v.as_u64().is_some_and(|n| n > u64::from(FORMAT_VERSION)) => {
             let n = v.as_u64().unwrap_or(u64::MAX);
             return Err(ProjectError::NewerFormat {
@@ -849,7 +887,8 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
         match &mut o.source {
             Source::Svg { bytes: b, .. }
             | Source::Raster { bytes: b, .. }
-            | Source::Pdf { bytes: b, .. } => *b = bytes,
+            | Source::Pdf { bytes: b, .. }
+            | Source::Dxf { bytes: b, .. } => *b = bytes,
         }
     }
     let unlinked = doc.share_link_groups();
@@ -859,19 +898,25 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     doc.normalize_groups();
     // Nor may a hint stay hidden for an object that comes later.
     doc.prune_hidden_issues();
-    doc.format_version = FORMAT_VERSION;
+    doc.format_version = format_version_of(&doc);
     Ok((doc, unlinked))
+}
+
+/// Refuses a step listed twice.
+pub fn check_step_ids(steps: &[Step]) -> Result<(), ProjectError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for s in steps {
+        if !seen.insert(s.id) {
+            return Err(ProjectError::DuplicateStep { id: s.id.0 });
+        }
+    }
+    Ok(())
 }
 
 /// Every step is listed once, every object is in a step of the job, and
 /// every projection follows an object that exists in another step.
 fn check_steps(doc: &Document) -> Result<(), ProjectError> {
-    let mut seen = std::collections::BTreeSet::new();
-    for s in &doc.job.steps {
-        if !seen.insert(s.id) {
-            return Err(ProjectError::DuplicateStep { id: s.id.0 });
-        }
-    }
+    check_step_ids(&doc.job.steps)?;
     for o in &doc.objects {
         if doc.job.step(o.step).is_none() {
             return Err(ProjectError::MissingStep {

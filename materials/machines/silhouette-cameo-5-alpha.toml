@@ -1,0 +1,28 @@
+id = "silhouette-cameo-5-alpha"
+name = "Silhouette Cameo 5 Alpha"
+brand = "Silhouette"
+profiles = ["silhouette-cameo-5-alpha"]
+blades = ["silhouette-ratchet"]
+starts_from = "silhouette-cameo-5"   # worked out from its start values, through grams and mm/s: a careful guess
+mapping = "2026-12-29"
+
+[force]
+word = "force"
+range = [1, 40]
+anchors = [
+  { value = 1, grams = 7.5 },
+  { value = 20, grams = 150.0 },
+  { value = 40, grams = 300.0 },
+]
+source = "Printed by a dealer for this model: 300 g at the top of the scale. The numbers between are even steps"
+
+[speed]
+word = "speed"
+range = [1, 30]
+anchors = [
+  { value = 1, mm_s = 10.0 },
+  { value = 5, mm_s = 50.0 },
+  { value = 10, mm_s = 100.0 },
+  { value = 30, mm_s = 300.0 },
+]
+source = "The number is centimetres per second on every model, says the plotter maker"

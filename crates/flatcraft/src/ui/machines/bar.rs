@@ -19,7 +19,7 @@ use crate::ui::theme::{self, Tokens};
 /// The bar's one group.
 pub const GROUP: &str = "Machine";
 /// Its card.
-pub const GROUP_CARD: &str = "Add a machine to your list, or take the picked one out.";
+pub const GROUP_CARD: &str = "Adds a machine to your list, or takes the picked one out.";
 
 /// The accessible name of the group's footer button.
 pub fn footer_name() -> String {

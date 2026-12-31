@@ -16,10 +16,13 @@ use flatcraft_engine::CommandError;
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::jobs::FrozenJob;
 use flatcraft_engine::save_file::{self, Saved, Taken};
-use flatcraft_engine::session::Origin;
+use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::unlocked;
 
+use flatcraft_mcp::SharedSession;
+
 use super::files::{FileRequest, filter};
+use super::jobs::together::not_done;
 use super::toasts::{Toast, ToastAction};
 use super::{FlatCraftApp, lock, person_text};
 
@@ -28,7 +31,7 @@ use super::{FlatCraftApp, lock, person_text};
 /// The item of the Send menu, and the button of an older job.
 pub const ITEM: &str = "Save as file...";
 /// Its card in the Send menu.
-pub const CARD: &str = "Saves what FlatCraft would send to this plotter as a file, for example for a USB stick. Nothing is cut now. The blade offset and your preset are already in it.";
+pub const CARD: &str = "Saves what FlatCraft would send to this plotter as a file, for example for a USB stick. Nothing is cut now.\nThe blade offset and your preset are already in it.";
 /// The card of [`ITEM`] under an older job in Jobs.
 pub const OLD_CARD: &str = "Saves this job as a file, exactly as it was then. Nothing is cut now.";
 /// What the card adds for a plotter that is not known to cut such a file.
@@ -65,7 +68,7 @@ const DIALOG_STEPS: &str = "Save as files, one for each step";
 /// starting with `card`.
 pub fn card_of(card: &str, profile: Option<&PlotterProfile>) -> String {
     match profile.and_then(stick_note) {
-        Some(note) => format!("{card} {note}"),
+        Some(note) => crate::ui::groups::with_note(card, &format!(" {note}")),
         None => card.to_string(),
     }
 }
@@ -93,6 +96,20 @@ pub const QUIT_SAVE_WAIT: Duration = Duration::from_secs(10);
 struct Ready {
     job: FrozenJob,
     request: FileRequest,
+    still: Option<Still>,
+}
+
+/// Whether the job may still be saved, or why not. Quick: it is asked under
+/// the session lock.
+pub(crate) type Still = Box<dyn Fn(&Session) -> Result<(), CommandError> + Send>;
+
+fn ask(session: &SharedSession, still: Option<&Still>) -> Result<(), CommandError> {
+    let Some(still) = still else {
+        return Ok(());
+    };
+    let mut s = lock(session);
+    s.follow_machines();
+    still(&s)
 }
 
 /// What was written.
@@ -113,6 +130,8 @@ pub struct FileSave {
     running: Option<Running>,
     /// A quit waits for the files being written, until then at the latest.
     quit_by: Option<Instant>,
+    /// How many jobs were saved as files since FlatCraft started.
+    pub saved: u64,
 }
 
 impl FileSave {
@@ -210,8 +229,10 @@ fn missing(job: &FrozenJob, files: usize) -> Vec<String> {
 }
 
 /// The note after `saved`: what was saved, which files go on the same
-/// sheet, and what did not work. It stays until the person closes it.
-fn note(job: &FrozenJob, saved: &Saved) -> Toast {
+/// sheet, and what did not work. It stays until the person closes it. With
+/// `blade`, the line about a blade nobody named and the way to it, the note
+/// itself shows the file.
+fn note(job: &FrozenJob, saved: &Saved, blade: Option<(String, ToastAction)>) -> Toast {
     let first = &saved.files[0];
     let mut lines = Vec::new();
     let title = match saved.files.len() {
@@ -227,6 +248,9 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
     if saved.not_stored.is_some() {
         lines.push(NOT_KEPT.to_string());
     }
+    lines.extend(saved.design_not_kept.clone());
+    let (line, set_blade) = blade.unzip();
+    lines.extend(line);
     let mut toast = match &saved.log_error {
         Some(e) => {
             lines.push(e.clone());
@@ -237,10 +261,13 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
     if !lines.is_empty() {
         toast = toast.with_detail(lines.join("\n"));
     }
-    toast.with_action(ToastAction::ShowFile {
-        file: first.clone(),
-        card: super::toasts::SHOW_SAVED_CARD.to_string(),
-    })
+    match set_blade {
+        Some(set) => toast.with_action(set).with_reveal(first.clone()),
+        None => toast.with_action(ToastAction::ShowFile {
+            file: first.clone(),
+            card: super::toasts::SHOW_SAVED_CARD.to_string(),
+        }),
+    }
 }
 
 impl FlatCraftApp {
@@ -279,7 +306,7 @@ impl FlatCraftApp {
         match click {
             Ok((click, planned)) => {
                 let last = click.machine().job_files.clone();
-                self.plan_file(ctx, move || {
+                self.plan_file(ctx, None, move || {
                     let job = click.freeze(planned)?.into_job();
                     Ok((job, last))
                 });
@@ -302,7 +329,7 @@ impl FlatCraftApp {
         }
         let session = std::sync::Arc::clone(&self.session);
         let config_dir = lock(&self.session).config_dir.clone();
-        self.plan_file(ctx, move || {
+        self.plan_file(ctx, None, move || {
             let mut job = save_file::stored(&config_dir, &entry)?;
             if let Some(step) = step {
                 job = save_file::step_of(&job, step)?;
@@ -316,16 +343,24 @@ impl FlatCraftApp {
     }
 
     /// Makes the job with `make` (with the folder of its machine's last
-    /// file) on a thread, for the dialog.
+    /// file) on a thread, for the dialog. `still` is asked before the dialog
+    /// and again right before the file is written.
     pub(crate) fn plan_file(
         &mut self,
         ctx: &egui::Context,
+        still: Option<Still>,
         make: impl FnOnce() -> Result<(FrozenJob, Option<PathBuf>), CommandError> + Send + 'static,
     ) {
+        let session = std::sync::Arc::clone(&self.session);
         let started = spawn(ctx, move || {
             let (job, last) = make()?;
+            ask(&session, still.as_ref())?;
             let request = request(&job, last);
-            Ok(Ready { job, request })
+            Ok(Ready {
+                job,
+                request,
+                still,
+            })
         });
         match started {
             Ok(rx) => self.file_save.running = Some(Running::Planning(rx)),
@@ -351,7 +386,7 @@ impl FlatCraftApp {
                 self.file_save.running = None;
                 match answer {
                     Ok(ready) => self.ask_and_write(ctx, ready),
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                    Err(e) => self.toast(not_done(&e)),
                 }
             }
             Some(Running::Writing(rx)) => {
@@ -362,12 +397,14 @@ impl FlatCraftApp {
                 let quit = self.file_save.quit_by.take().is_some();
                 match answer {
                     Ok(w) => {
-                        self.toast(note(&w.job, &w.saved));
+                        self.file_save.saved += 1;
+                        let blade = self.saved_passed_by(&w.job);
+                        self.toast(note(&w.job, &w.saved, blade));
                         if quit {
                             self.close_window(ctx);
                         }
                     }
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                    Err(e) => self.toast(not_done(&e)),
                 }
             }
         }
@@ -403,7 +440,11 @@ impl FlatCraftApp {
 
     /// The system dialog, then the write. A cancel does nothing.
     fn ask_and_write(&mut self, ctx: &egui::Context, ready: Ready) {
-        let Ready { job, request } = ready;
+        let Ready {
+            job,
+            request,
+            still,
+        } = ready;
         let Some(path) = self.files.save_file(&request) else {
             return;
         };
@@ -414,6 +455,8 @@ impl FlatCraftApp {
             if let Some(hook) = hook {
                 (hook.0)("job.save_file");
             }
+            save_file::check_path(&path)?;
+            ask(&session, still.as_ref())?;
             // The dialog asked about the name it gave back, and only that
             // one is replaced.
             let saved = save_file::save(&session, &job, &path, Taken::Replace, Origin::User)?;

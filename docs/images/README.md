@@ -78,7 +78,8 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   the machines show as connected. Every shot sets the Machines panel to folded (a slim rail), so the
   crops keep their framing.
 - Every shot has a hand that is ready but writes nothing (`idle_hand`), so Handwriting in the ribbon
-  is not dimmed, as in a release.
+  is not dimmed, as in a release. It has the name of the shipped model, so the row Hand says
+  Built-in.
 - `handwriting.png` opens `handwriting-card.flatcraft`, whose strokes were written once with the real
   model: they differ a little from computer to computer. To write the card again, for other words
   or another take (`CARD_WORDS`, `CARD_TAKES`), run
@@ -105,7 +106,7 @@ changes nothing in the repository.
 
 | File | What it shows |
 |---|---|
-| `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: a stencil headline with Auto bridges, two ringed planets and a rocket in blue and orange card with their white backs, the stand of the rocket, sparkles with linked outlines, Auto-copy stars, a Centre line text and a line in Handwriting; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
+| `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: a stencil headline with Auto bridges, two ringed planets and a rocket in blue and orange card with their white backs, the stand of the rocket, sparkles with linked outlines, Auto-copy stars, a Centre line text and a line in Handwriting; the Job card shows "Place next to earlier cuts", switched off, and your setting for light cardstock and FlatCraft's suggestion |
 | `handwriting.png` | Layout with a birthday card (`handwriting-card.flatcraft`): two lines in Handwriting for a pen, selected, so the Handwriting section is open, and the card's outline in a second step for the blade |
 | `prepare.png` | Prepare with a mat on a Cameo 2: "Moon shot", a design in three colours (drawn by the test), split into the steps Yellow, Red and Turquoise and shown in its vinyl; the cut order, the start arrows and the travel of the yellow step, the Plan panel on the right |
 | `prepare-dark.png` | The same in the Dark theme |
@@ -113,6 +114,7 @@ changes nothing in the repository.
 | `simulation.png` | Prepare with the simulation of the rocket tags open on a Cameo 2: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders. Hints is folded, so all three show whole |
 | `home.png` | Home with its two rows of samples: "To cut" whole and the top of "To draw with a pen" |
 | `jobs.png` | Jobs: "Moon shot" on a Cameo 2, its yellow step is done and its red step waits at the start check: the large preview of the red step, what to do by hand, the sheet's colour and the buttons at the foot |
+| `cut-list.png` | Jobs with a cut list for a roll 300 mm wide on a Jinka XL Pro 721: a rocket, a coffee cup and a star (drawn by the test) are ticked, and the preview shows their ten pieces packed. A name tag of cardstock is dimmed and says that its material is another one. At the foot "Place next to earlier cuts", dimmed on a roll, the sum, the gap, "May turn the pieces", "Edit in Layout" and "Cut together". Nothing is sent |
 | `machines.png` | The workspace Machines: a Cameo 2 and a Jinka XL Pro 721 on USB, connected, File Output and a Cricut export machine. The tab Presets shows the Cameo 2's plotter preset with the blade offset changed to 0.5 mm, so "Save for Cameo 2" and Revert are there |
 | `materials-list.png` | Materials, its list on copy paper: your settings of six materials and the suggestions in the list, the details on the right |
 | `materials-graph.png` | The graph in Materials on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
@@ -131,10 +133,12 @@ README and to this table.
 |---|---|
 | `hero` | Layout, as `layout.png` |
 | `jobs` | Jobs with a start check, as `jobs.png` |
+| `cut-list` | Jobs with a cut list, as `cut-list.png` |
 | `machines` | The workspace Machines, as `machines.png` |
 | `roll` | An 800 x 500 point crop of the canvas with the design of `prepare-roll.png`, zoomed out so the roll shows from side to side, rendered at 2x (1600 x 1000 pixels), with the yellow band in it |
 | `journal` | The Journal, as `journal.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
+| `drawing-size` | An 800 x 500 point crop from the middle of the window, rendered at 2x (1600 x 1000 pixels): "How big is this drawing?" over Layout, for a DXF without a unit. The drawing is a rocket of 120 x 180 made by the test. Millimetres is picked, inches would be larger than the mat |
 | `weeding` | The iron-on shirt sample in Prepare with a weed box and weed lines, zoomed in on them. The order numbers and the travel are switched off in Show |
 | `materials` | An 800 x 500 point crop of Materials from the top left corner of its main view, rendered at 2x (1600 x 1000 pixels): the line that names the step and the list sorted by Your setting, so the materials with a setting come first, copy paper picked |
 | `sample-space-stickers`, `sample-folded-paper-star`, `sample-isle-of-kerf`, `sample-screws-nuts-and-holes` | Samples of the Start page in Layout, on their own material: 800 x 500 points of the canvas, zoomed to the design with a small edge, rendered at 2x (1600 x 1000 pixels). The two drawings are the A4 landscape files, which fill the card |

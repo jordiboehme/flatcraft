@@ -132,7 +132,14 @@ fn set(s: &mut Session, g: u64, edit: impl FnOnce(&mut AutoArrange)) -> Vec<Obje
             .as_mut()
             .unwrap(),
     );
-    pass::run(doc, &before, knife, false)
+    pass::run(
+        doc,
+        &before,
+        knife,
+        false,
+        &Default::default(),
+        &Default::default(),
+    )
 }
 
 fn settings(s: &Session, g: u64) -> AutoArrange {
@@ -293,9 +300,16 @@ fn rearranging_twice_changes_nothing() {
     // Running the pass by hand on the same document changes nothing either.
     let knife = knife_of(&s);
     let mut doc = s.doc().document.clone();
-    let arranged = pass::affected(&g, &doc, knife, true);
+    let arranged = pass::affected(&g, &doc, knife, true, false);
     assert_eq!(arranged.len(), 1);
-    pass::run(&mut doc, &g, knife, true);
+    pass::run(
+        &mut doc,
+        &g,
+        knife,
+        true,
+        &Default::default(),
+        &Default::default(),
+    );
     let again: Vec<(u64, Transform)> = doc.objects.iter().map(|o| (o.id.0, o.transform)).collect();
     assert_eq!(again, before);
 }
@@ -402,7 +416,7 @@ fn an_object_far_from_the_frame_changes_nothing() {
     assert_eq!(members(&s), before);
     // Not even arranged: the group is not affected at all.
     let knife = knife_of(&s);
-    assert!(pass::affected(&doc_before, &s.doc().document, knife, false).is_empty());
+    assert!(pass::affected(&doc_before, &s.doc().document, knife, false, false).is_empty());
 }
 
 #[test]
@@ -589,7 +603,17 @@ fn nothing_happens_without_auto_arrange_groups() {
     // Even an unknown "before" with a moved object does not wake the pass.
     let mut moved = before.clone();
     moved.get_mut(ObjectId(a)).unwrap().transform.center_mm += kurbo::Vec2::new(5.0, 0.0);
-    assert!(pass::run(&mut doc, &moved, knife, true).is_empty());
+    assert!(
+        pass::run(
+            &mut doc,
+            &moved,
+            knife,
+            true,
+            &Default::default(),
+            &Default::default()
+        )
+        .is_empty()
+    );
     assert_eq!(doc.groups, before.groups);
     let t = |d: &flatcraft_core::document::Document| -> Vec<Transform> {
         d.objects.iter().map(|o| o.transform).collect()
@@ -684,9 +708,9 @@ fn a_knife_change_marks_every_group() {
     let gb = auto(&mut s, &[b], grid(Rect::new(100.0, 20.0, 180.0, 80.0)));
     let doc = &s.doc().document;
     let knife = knife_of(&s);
-    assert!(pass::affected(doc, doc, knife, false).is_empty());
+    assert!(pass::affected(doc, doc, knife, false, false).is_empty());
     assert_eq!(
-        pass::affected(doc, doc, knife, true),
+        pass::affected(doc, doc, knife, true, false),
         vec![ObjectId(ga), ObjectId(gb)]
     );
 }
@@ -882,7 +906,14 @@ fn a_move_of_one_member_does_not_move_the_frame() {
     let doc = &mut s.doc_mut().document;
     let was = doc.clone();
     doc.get_mut(ObjectId(ids[0])).unwrap().transform.center_mm.x += 10.0;
-    pass::run(doc, &was, knife, false);
+    pass::run(
+        doc,
+        &was,
+        knife,
+        false,
+        &Default::default(),
+        &Default::default(),
+    );
     assert_eq!(settings(&s, g).frame, frame);
     // The group puts it back in its place.
     let after: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
@@ -1353,6 +1384,29 @@ fn plain_true_turns_the_group_off_like_null() {
     );
 }
 
+/// The command turns the objects back, and the change after it not once more.
+#[test]
+fn turning_off_by_command_gives_the_own_angle_back() {
+    for change in [
+        json!({ "allow_turning": false }),
+        json!({ "layout": "grid" }),
+    ] {
+        let d = dirs();
+        let mut s = session(&d);
+        let (g, a, _) = turned_group(&mut s);
+        let angle = |s: &Session| {
+            let doc = &s.doc().document;
+            doc.get(ObjectId(a)).unwrap().transform.rotation_deg
+        };
+        assert_eq!(angle(&s), 90.0);
+        let mut p = change.clone();
+        p["group_id"] = json!(g);
+        run(&mut s, "group.set_auto_arrange", p);
+        assert_eq!(angle(&s), 0.0, "{change}");
+        assert!(settings(&s, g).turned.is_empty(), "{change}");
+    }
+}
+
 #[test]
 fn a_project_keeps_its_auto_arrange_groups() {
     let d = dirs();
@@ -1445,6 +1499,7 @@ fn document_state_shows_the_auto_arrange_value() {
             "allow_turning",
             "around_others",
             "down",
+            "fit",
             "frame",
             "layout",
             "overflow",

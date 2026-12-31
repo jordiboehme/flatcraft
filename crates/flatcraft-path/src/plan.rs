@@ -446,6 +446,9 @@ pub enum PlanError {
     InvalidSettings { field: SettingsField, value: f64 },
     #[error("{} object(s) reach outside the cutting area: {}", .objects.len(), format_ids(.objects))]
     OutOfArea { objects: Vec<ObjectId> },
+    /// Nobody waits for this plan any more ([`crate::stop::until`]).
+    #[error("the planning was stopped")]
+    Stopped,
 }
 
 /// Anything shorter than this has no length.
@@ -786,7 +789,12 @@ pub fn plan_with_regions(
     s: &PipelineSettings,
     regions: &Regions,
 ) -> Result<CutPlan, PlanError> {
+    let go_on = || match crate::stop::asked() {
+        true => Err(PlanError::Stopped),
+        false => Ok(()),
+    };
     validate(s)?;
+    go_on()?;
     let flat: Vec<BezPath> = input
         .iter()
         .map(|p| flatten::flatten(&p.path, s.flatten_tolerance_mm))
@@ -832,6 +840,7 @@ pub fn plan_with_regions(
         t.keep = containment::keep_side(&tree, i, t.closed, mode_of(t.source.object));
     }
     let (toolpaths, order_work) = order::order_with_work(toolpaths, &tree, s.home, s);
+    go_on()?;
     let weeds = weeds_of(&toolpaths, regions, s);
     let toolpaths = weed::sequence(toolpaths, &weeds, s);
     let mut toolpaths = if s.chain_closed_passes {
@@ -854,6 +863,7 @@ pub fn plan_with_regions(
         ..s.clone()
     };
     let knife = knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
+    go_on()?;
     let grid = match s.compensation {
         Compensation::Host(h) => h.device_grid,
         Compensation::Tip => None,

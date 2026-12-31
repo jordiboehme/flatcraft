@@ -247,11 +247,13 @@ fn pick(h: &mut AppHarness, text: &str) {
 }
 
 fn says(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.query_all_by_label_contains(text).next().is_some()
 }
 
 /// Whether a text painted last frame holds `text`.
 fn painted(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     common::painted(h).iter().any(|s| match s {
         egui::Shape::Text(t) => t.galley.text().contains(text),
         _ => false,
@@ -260,6 +262,7 @@ fn painted(h: &AppHarness, text: &str) -> bool {
 
 /// The hover card of `role` `label` says `text`.
 fn card_says(h: &mut AppHarness, role: Role, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.hover_at(egui::pos2(1.0, 1.0));
     settle(h);
     let before = h.query_all_by_label_contains(text).count();

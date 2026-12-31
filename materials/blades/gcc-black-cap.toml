@@ -1,0 +1,8 @@
+# GCC, manuals of the Puma IV (p. 92) and the Jaguar II (p. 7).
+id = "gcc-black-cap"
+name = "GCC black cap"
+maker = "GCC"
+suits = "small letters"
+angle_deg = 50.0
+offset_mm = 0.175
+shank_mm = 2.0

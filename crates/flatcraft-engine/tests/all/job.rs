@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_device::{ProfileStore, TransportSpec};
 use flatcraft_engine::gate::{GateDecision, check_send};
+use flatcraft_engine::handwriting::hands::{Hand, HandId};
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::{Machines, SaveTo};
-use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
+use flatcraft_engine::prefs::{HandwritingPrefs, HoverCards, Preferences};
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
@@ -183,8 +184,8 @@ fn preview_summarises_and_stores_last_job() {
     let listing = r["listing"].as_array().unwrap();
     assert!(!listing.is_empty() && listing.len() <= 200);
     assert_eq!(listing.last().unwrap()["command"], "H");
-    assert_eq!(r["settings"]["speed"], 5);
-    assert_eq!(r["settings"]["force"], 10);
+    assert_eq!(r["settings"]["speed"], 10);
+    assert_eq!(r["settings"]["force"], 15);
     assert_eq!(r["settings"]["passes"], 1);
     let last = s.doc().last_job().unwrap();
     assert!(last.sent.is_none());
@@ -584,7 +585,9 @@ fn agent_job_names_never_reach_the_config_dir() {
     let mut kept: Vec<String> = flatcraft_engine::cutlog::read(d.config.path())
         .entries
         .iter()
-        .map(|e| format!("{}.{}", e.id, stored::EXTENSION))
+        .flat_map(|e| {
+            [stored::EXTENSION, stored::DESIGN_EXTENSION].map(|end| format!("{}.{end}", e.id))
+        })
         .collect();
     kept.sort();
     assert_eq!(files(&d.config.path().join(stored::DIR)), kept);
@@ -833,14 +836,19 @@ fn no_command_changes_preferences() {
     for origin in [Origin::Agent, Origin::User] {
         for ui in [false, true] {
             let before = Preferences {
+                // Not the default, so putting it back would show, too.
+                hover_cards: HoverCards::AlwaysFull,
                 handwriting: HandwritingPrefs {
-                    own: true,
-                    model: Some(OwnModel {
-                        file: "0123456789ab.fchw".into(),
+                    last: HandId::parse("0123456789ab"),
+                    hands: vec![Hand {
+                        id: HandId::parse("0123456789ab").unwrap(),
                         name: "mine".into(),
                         passed: 1,
                         tries: 2,
-                    }),
+                        sample: None,
+                        letters_from: "mine".into(),
+                        model: None,
+                    }],
                 },
                 ..prefs(&d)
             };
@@ -1395,11 +1403,11 @@ mod materials_db {
         // Nothing cut yet: the start value, as a suggestion.
         let job = frozen(&s, &machine);
         let st = &job.steps[0];
-        assert_eq!((st.speed, st.force, st.passes), (5, 10, 1));
+        assert_eq!((st.speed, st.force, st.passes), (10, 15, 1));
         assert_eq!(st.source, ValueSource::Suggestion);
         assert_eq!(st.blade_depth, Some(2));
         let preview = run(&mut s, "job.preview", json!({}));
-        assert_eq!(preview["settings"]["force"], 10, "{preview}");
+        assert_eq!(preview["settings"]["force"], 15, "{preview}");
         // A cut that worked on another machine is no setting of this one.
         append(&d, &result_line("copy-paper", "m-other", 2, 14));
         assert_eq!(

@@ -23,19 +23,23 @@ Button	Undo clear	434 58 496 104
 Button	Open the journal	500 58 590 104
 Button	List actions	390 115 590 129
 Button	Collapse the Jobs panel	1358 147 1380 169
-ListItem	Untitled 1	1045 204 1380 246
-Button	Cancel Untitled 1	1350 207 1372 229
-Button	Stop Untitled 1	1320 207 1342 229
-Button	Pause Untitled 1	1290 207 1312 229
-Button	Hide the steps of Untitled 1	1045 207 1067 229
-ListItem	Step 1	1045 246 1380 289
-Button	Show the check	1070 323 1178 348
-ListItem	Untitled 1	1045 391 1380 433
-Button	Hide the steps of Untitled 1	1045 394 1067 416
-Button	Run it again Untitled 1	1067 437 1151 462
-Button	Run it again menu Untitled 1	1151 437 1165 462
-Button	Use these settings	1173 437 1297 462
-ListItem	Step 1	1045 466 1380 508
+ListItem	Untitled 1	1045 262 1380 304
+Button	Cancel Untitled 1	1350 265 1372 287
+Button	Stop Untitled 1	1320 265 1342 287
+Button	Pause Untitled 1	1290 265 1312 287
+Button	Hide the steps of Untitled 1	1045 265 1067 287
+ListItem	Step 1	1045 304 1380 347
+Button	Show the check	1070 381 1178 406
+ListItem	Untitled 1	1045 449 1380 491
+TextInput	Number of Untitled 1	1314 451 1350 475
+Button	Number of Untitled 1: one less	1292 451 1314 475
+Button	Number of Untitled 1: one more	1350 451 1372 475
+CheckBox	Tick Untitled 1	1045 453 1065 473
+Button	Hide the steps of Untitled 1	1073 452 1095 474
+Button	Run it again Untitled 1	1067 495 1151 520
+Button	Run it again menu Untitled 1	1151 495 1165 520
+Button	Use these settings	1173 495 1297 520
+ListItem	Step 1	1045 524 1380 566
 Splitter	Resize panel	1029 136 1035 892
 Button	Zoom to the job	990 144 1024 170
 Button	Zoom to fit	952 144 986 170

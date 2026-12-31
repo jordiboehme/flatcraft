@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use flatcraft_core::document::{Document, Step, StepId, Tool};
 use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
-use flatcraft_materials::layers::{Kind, MaterialRef};
+use flatcraft_materials::layers::{IdResolution, Kind, MaterialRef};
 use flatcraft_materials::mapping::Mapping;
 use flatcraft_materials::model::MachineFile;
 use flatcraft_materials::observe::PoolKey;
@@ -24,7 +24,8 @@ use flatcraft_materials::{
     Database, MaterialProfile, Materials, OwnLayer, Timestamp, ValueSource, mapping,
 };
 
-use crate::cutlog::{CutLog, WorkedBlade};
+use crate::commands::steps::{PEN_FORCE, PEN_SPEED};
+use crate::cutlog::{CutEntry, CutLog, WorkedBlade};
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId, blade_id};
 use crate::session::{CommandError, CutLogKey, Session};
@@ -32,9 +33,11 @@ use crate::step_tools::has_several_blades;
 use crate::step_tools::same_angle;
 
 mod own_materials;
+mod panel;
 mod records;
 mod view;
 pub use own_materials::*;
+pub use panel::*;
 pub use records::*;
 pub use view::*;
 
@@ -48,10 +51,11 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
         .material_machine
 }
 
-/// The own records "Your setting" reads: all but those of an HPGL cut
-/// (ruling X2). The setting is the 1-10 speed and force, which an HPGL job
-/// never sends (force not at all, speed only as the preset's VS), so such
-/// a record neither makes nor ends it; its passes alone make no setting.
+/// The own records "Your setting" reads: all but those that named no machine
+/// model when they were written ([`CutLog::named_later`]), and those of an
+/// HPGL cut (ruling X2). The setting is the 1-10 speed and force, which an
+/// HPGL job never sends (force not at all, speed only as the preset's VS), so
+/// such a record neither makes nor ends it; its passes alone make no setting.
 /// It still counts everywhere else (the fit, the results list). The reader
 /// sees only the log: an HPGL entry rated through `record_rating_loaded`
 /// after it was archived still counts. A compaction keeps rated HPGL cuts
@@ -68,13 +72,14 @@ fn setting_records_of<'a>(log: &CutLog, records: Cow<'a, [OwnRecord]>) -> Cow<'a
         .filter(|e| e.language == crate::cutlog::CutLanguage::Hpgl)
         .map(|e| e.id.as_str())
         .collect();
-    if hpgl.is_empty() {
+    if hpgl.is_empty() && log.named_later.is_empty() {
         return records;
     }
     Cow::Owned(
         records
             .iter()
             .filter(|r| r.local.entry.as_deref().is_none_or(|e| !hpgl.contains(e)))
+            .filter(|r| !log.named_later.contains(&r.local.id))
             .cloned()
             .collect(),
     )
@@ -110,17 +115,50 @@ pub fn steady_feed_why(plotter: &PlotterProfile) -> Option<&'static str> {
 /// name: the material itself, else its type, else `default` (see
 /// [`Materials::resolve_id`]). `None` only when even `default` is unknown.
 pub fn step_material(materials: &Materials, step: &Step, default: &str) -> Option<MaterialRef> {
-    let found = materials.resolve_id(
+    materials.material_ref(&find_material(materials, step, default).id)
+}
+
+/// The id [`step_material`] goes by, and the line that says so when it is
+/// not the step's own material.
+pub(crate) fn find_material(materials: &Materials, step: &Step, default: &str) -> IdResolution {
+    materials.resolve_id(
         &step.material_id,
         Some(step.material_type.as_str()).filter(|t| !t.is_empty()),
         &step.material_name,
         default,
-    );
-    materials.material_ref(&found.id)
+    )
+}
+
+/// The speed `step` runs with: its own, else that of `m`, the material
+/// resolved for it. A pen has nothing to do with the material: without a
+/// number of its own it draws like a new pen step ([`PEN_SPEED`]).
+pub fn speed_of(step: &Step, m: &MaterialProfile) -> u8 {
+    step.speed.unwrap_or(match step.tool {
+        Tool::Pen => PEN_SPEED,
+        Tool::Blade => m.speed,
+    })
+}
+
+/// The force `step` presses with: as [`speed_of`], with [`PEN_FORCE`].
+pub fn force_of(step: &Step, m: &MaterialProfile) -> u8 {
+    step.force.unwrap_or(match step.tool {
+        Tool::Pen => PEN_FORCE,
+        Tool::Blade => m.force,
+    })
+}
+
+/// The speed ([`speed_of`]), the force ([`force_of`]) and the passes `step`
+/// is cut with. A pen draws each line once, whatever the passes say.
+pub(crate) fn values_of_cut(step: &Step, m: &MaterialProfile) -> (u8, u8, u32) {
+    let passes = match step.tool {
+        Tool::Pen => 1,
+        Tool::Blade => step.passes.unwrap_or(m.passes),
+    };
+    (speed_of(step, m), force_of(step, m), passes)
 }
 
 /// Where the values `step` cuts with come from: [`ValueSource::Override`]
-/// when one of its speed, force or passes overrides differs from the
+/// when its speed, its force or its passes override differs from the
 /// resolved value in `m`, else `m`'s source. A pen draws each line once:
 /// its passes count for nothing. An export stays
 /// [`ValueSource::NoMachine`]: the other app sets the values.
@@ -128,8 +166,8 @@ pub fn source_with(step: &Step, m: &MaterialProfile) -> ValueSource {
     if m.source == ValueSource::NoMachine {
         return ValueSource::NoMachine;
     }
-    let differs = step.speed.is_some_and(|v| v != m.speed)
-        || step.force.is_some_and(|v| v != m.force)
+    let differs = speed_of(step, m) != m.speed
+        || force_of(step, m) != m.force
         || (step.tool == Tool::Blade && step.passes.is_some_and(|v| v != m.passes));
     if differs {
         ValueSource::Override
@@ -156,9 +194,7 @@ pub fn plain_step(step: &Step) -> Step {
 /// values, not where they come from. A pen draws each line once with no
 /// blade, so only its speed and force count.
 pub fn set_by_hand(step: &Step, m: &MaterialProfile, plain: &MaterialProfile) -> bool {
-    let speed = step.speed.unwrap_or(m.speed);
-    let force = step.force.unwrap_or(m.force);
-    if speed != plain.speed || force != plain.force {
+    if speed_of(step, m) != plain.speed || force_of(step, m) != plain.force {
         return true;
     }
     if step.tool == Tool::Pen {
@@ -202,11 +238,18 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
     step.tool == Tool::Blade && m.source == ValueSource::NoData && step.force.is_none()
 }
 
+/// Whether a blade of `plotter` has a cap with numbers only when the person
+/// says so: the numbers of the materials are those of Silhouette caps, and an
+/// HPGL cutter has none of them.
+pub fn caps_only_if_said(plotter: &PlotterProfile) -> bool {
+    matches!(plotter.protocol, Protocol::Hpgl { .. })
+}
+
 /// The numbers of a cap nobody knows more about.
 const CAP_NUMBERS: [u8; 2] = [1, 10];
 
 /// Why "Save as my setting" is dimmed while [`invented_values`] holds.
-pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
+pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a force ladder first, or type the force that works in the cut values.";
 
 /// Why a step takes no cap setting while FlatCraft knows of no numbered cap
 /// on its blade ([`Session::numbered_cap`]).
@@ -457,6 +500,29 @@ impl Session {
         self.materials.revision += 1;
     }
 
+    /// The machine model of a result whose line names none, and the first
+    /// blade of that model: that of the plotter the cut `e` went to. `None`
+    /// while that plotter has no material machine, and for a result without
+    /// its cut (archived): the machine it names may have another preset by
+    /// now, so nobody knows the model.
+    pub(crate) fn model_of_result(&self, e: Option<&CutEntry>) -> Option<(String, String)> {
+        let e = e.filter(|e| e.language != crate::cutlog::CutLanguage::Hpgl)?;
+        let model = material_machine_of(&self.profiles, &e.plotter_id)?;
+        let file = self.materials.data.machine(&model)?;
+        Some((model, file.blades.first()?.clone()))
+    }
+
+    /// `blade` (a blade id of a cut or of a tool) of `machine` as cuts have it
+    /// now: a plotter that got a material machine since calls its first blade
+    /// by the id it has there.
+    pub(crate) fn blade_id_now(&self, machine: Option<&MachineId>, blade: &str) -> String {
+        let m = machine.and_then(|id| self.machines.get(id));
+        let file = m
+            .and_then(|m| material_machine_of(&self.profiles, &m.profile_id))
+            .and_then(|model| self.materials.data.machine(&model));
+        file.map_or(blade, |f| blade_id(blade, f)).to_string()
+    }
+
     /// The person's machine: `machine` when it is one of theirs, else the
     /// machine of `plotter`. A simulator plays on a machine of its own
     /// that is never saved: it learns from the machine of its plotter.
@@ -592,6 +658,7 @@ impl Session {
         match said {
             Some(false) => None,
             Some(true) => range(blade).or(Some(CAP_NUMBERS)),
+            None if m.is_some_and(|m| self.no_cap_unless_said(m)) => None,
             None => range(blade),
         }
     }
@@ -599,8 +666,11 @@ impl Session {
     /// Whether the blade `tool` of the list of `m` has a numbered cap while
     /// the person says nothing about it: the blade that was there goes by the
     /// material data, and keeps its cap on a machine without any. An added
-    /// one has none.
+    /// one has none, and no blade of an HPGL cutter ([`caps_only_if_said`]).
     pub(crate) fn cap_unless_said(&self, m: &Machine, tool: &str) -> bool {
+        if self.no_cap_unless_said(m) {
+            return false;
+        }
         let file = material_machine_of(&self.profiles, &m.profile_id)
             .and_then(|model| self.materials.data.machine(&model));
         match file {
@@ -610,6 +680,12 @@ impl Session {
             }
             None => !crate::machine_tools::is_added_blade(tool),
         }
+    }
+
+    /// [`caps_only_if_said`] for the preset of `m`.
+    fn no_cap_unless_said(&self, m: &Machine) -> bool {
+        let preset = self.profiles.plotter(&m.profile_id);
+        preset.is_ok_and(|p| caps_only_if_said(&p))
     }
 
     /// Whether the plotter of `m` sets the depth of its blade itself: then no
@@ -647,7 +723,8 @@ impl Session {
     /// Whether a cap setting of `step` counts in a job on `plotter` (the
     /// person's `machine`): false for a blade FlatCraft knows no numbered cap
     /// of. It goes by the blade the step uses, also on a plotter without
-    /// material data. A machine without a list of tools stays as it was.
+    /// material data. A machine without a list of tools stays as it was, but
+    /// for an HPGL cutter: its blades have none until the person says so.
     pub fn numbered_cap(
         &self,
         step: &Step,
@@ -657,15 +734,17 @@ impl Session {
         if step.tool != Tool::Blade {
             return true;
         }
+        let unless_said = !caps_only_if_said(plotter);
         let own = self.own_machine(plotter, machine);
         let Some(m) = own.as_ref().and_then(|id| self.machines.get(id)) else {
-            return true;
+            return unless_said;
         };
         let Some(tool) = self.tool_of(step, plotter, machine).id else {
-            return true;
+            return unless_said;
         };
         match m.tool(&tool) {
             Some(tool) => self.has_numbered_cap(m, tool),
+            None if !unless_said => false,
             None => m.tools.is_empty() || self.cap_unless_said(m, &tool),
         }
     }
@@ -693,9 +772,11 @@ impl Session {
         was: (Option<&MachineId>, &str),
         now: (Option<&MachineId>, &str),
     ) -> Option<(String, String)> {
-        if was.1 == now.1 {
+        let [id, id_now] = [was, now].map(|(machine, blade)| self.blade_id_now(machine, blade));
+        if id == id_now {
             return None;
         }
+        let (was, now) = ((was.0, &*id), (now.0, &*id_now));
         let [then, today] = [was, now].map(|(machine, blade)| self.blade_name(machine, blade));
         let then = match then == today {
             false => then,
@@ -874,7 +955,10 @@ impl Session {
         known: &Known,
         taken: bool,
     ) {
-        if !taken && s.counts.total == 0 && start_is_of_another_blade(m, t.file, &t.blade) {
+        if !taken
+            && s.counts.total == 0
+            && start_is_of_another_blade(&self.materials.data, m, t.file, &t.blade)
+        {
             s.note = Some(OTHER_BLADE_GUESS.into());
             return;
         }
@@ -897,7 +981,9 @@ impl Session {
             let theirs = format!("of yours with another {blade}");
             s.based_on = s.based_on.replacen("of yours", &theirs, 1);
             s.note = Some(same_angle_guess(deg));
-        } else if s.counts.total == 0 && start_of(m, t.file, &t.blade, &t.same_caps).is_none() {
+        } else if s.counts.total == 0
+            && start_of(&self.materials.data, m, t.file, &t.blade, &t.same_caps).is_none()
+        {
             // Nothing but cuts of other materials, and those are lent.
             s.note = Some(same_angle_guess(deg));
         }
@@ -1017,7 +1103,14 @@ impl Session {
         let intent = m.facts.cut_intent;
         let input = self.fit_input(&known, t);
         let pools = pool_weights(&input, m, &t.blade, intent);
-        let start = start_key(m, t.file, &t.blade, &t.same_caps, intent);
+        let start = start_key(
+            &self.materials.data,
+            m,
+            t.file,
+            &t.blade,
+            &t.same_caps,
+            intent,
+        );
         choose_pool(&q, &setting, &pools, start.as_ref(), &t.blade, intent)
     }
 
@@ -1169,12 +1262,7 @@ impl Session {
         machine: Option<&MachineId>,
     ) -> Result<MaterialProfile, CommandError> {
         let data = &self.materials.data;
-        let found = data.resolve_id(
-            &step.material_id,
-            Some(step.material_type.as_str()).filter(|t| !t.is_empty()),
-            &step.material_name,
-            &self.prefs.default_material,
-        );
+        let found = find_material(data, step, &self.prefs.default_material);
         let m = data.material_ref(&found.id).ok_or_else(|| {
             CommandError::NotFound(format!(
                 "The material \"{}\" is not on this computer, and neither is the default material \"{}\".",
@@ -1240,7 +1328,7 @@ impl Session {
         });
         if shown.is_none()
             && (depth.is_some() || step.passes.is_some())
-            && let Some(start) = start_of(&m, t.file, &t.blade, &t.same_caps)
+            && let Some(start) = start_of(data, &m, t.file, &t.blade, &t.same_caps)
         {
             // The step's pool knows nothing: that pool starts from the start
             // value, never from another pool's cuts or setting.
@@ -1252,7 +1340,7 @@ impl Session {
             };
             if start_pool != key {
                 let log = self.cut_log();
-                let note = if start_is_of_another_blade(&m, t.file, &t.blade) {
+                let note = if start_is_of_another_blade(data, &m, t.file, &t.blade) {
                     OTHER_BLADE_GUESS.to_string()
                 } else {
                     other_pool_note(&key, &start_pool)

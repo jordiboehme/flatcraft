@@ -1052,7 +1052,12 @@ fn gradients_go_to_mixed_colours() {
             let Source::Svg { name, bytes } = o.source.clone() else {
                 panic!("an SVG")
             };
-            o.source = Source::Pdf { name, bytes };
+            o.source = Source::Pdf {
+                name,
+                bytes,
+                page: 0,
+                real_size: false,
+            };
         }
         let reply = split(&mut s, &[id]);
         assert_eq!(names(&reply), [MIXED, "Red"]);

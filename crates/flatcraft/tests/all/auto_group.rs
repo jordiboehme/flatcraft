@@ -103,7 +103,14 @@ fn near_rect(a: Rect, b: Rect, tol: f64) -> bool {
 fn plan(s: &SharedSession, g: u64, frame: Rect) -> GroupArranged {
     let guard = s.lock().unwrap();
     let knife = flatcraft_engine::commands::knife_of(&guard);
-    pass::plan_for(&guard.doc().document, ObjectId(g), frame, knife)
+    pass::plan_for(
+        &guard.doc().document,
+        ObjectId(g),
+        frame,
+        knife,
+        &Default::default(),
+        &Default::default(),
+    )
 }
 
 /// The box of the objects of unit `key` as placed now (the engine's
@@ -591,6 +598,7 @@ fn scaling_a_mixed_selection_is_dimmed_with_the_reason() {
 
 /// Hovers `p` and tells whether a card that says `text` shows.
 fn card_at(h: &mut AppHarness, p: Pos2, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     common::wait_for_workers(h);
@@ -864,20 +872,29 @@ fn parent(s: &SharedSession, id: u64) -> Option<u64> {
         .map(|p| p.0)
 }
 
+/// Where the pointer shows the card of the row `label` with its widget at
+/// `rect`. Both ways of Fit have cards of their own: the row's is on its label.
+fn card_spot(label: &str, rect: egui::Rect) -> egui::Pos2 {
+    match label {
+        "Fit" => rect.left_center() - egui::vec2(40.0, 0.0),
+        _ => rect.center(),
+    }
+}
+
 /// Whether hovering the widget labelled `label` shows a card that holds
 /// `text`.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();
     // The Layout tab has the name of the Layout row.
-    let at = h
+    let rect = h
         .query_all_by_label(label)
         .find(|n| n.accesskit_node().role() != Role::Tab)
         .unwrap_or_else(|| panic!("no {label}"))
-        .rect()
-        .center();
-    h.hover_at(at);
+        .rect();
+    h.hover_at(card_spot(label, rect));
     h.run_plan();
     h.run_plan();
     let shown = h.query_all_by_label_contains(text).count() > before;
@@ -2563,12 +2580,20 @@ fn new_copy_badge(s: &SharedSession, source: u64, frame: Rect) -> String {
     use flatcraft_engine::auto_group::copies;
     let guard = s.lock().unwrap();
     let knife = flatcraft_engine::commands::knife_of(&guard);
-    let p = copies::prepare_source(&guard.doc().document, ObjectId(source), knife).unwrap();
+    let p = copies::prepare_source(
+        &guard.doc().document,
+        ObjectId(source),
+        knife,
+        &Default::default(),
+        guard.prefs.object_distance(),
+    )
+    .unwrap();
     let settings = AutoArrange {
         copies: Some(AutoCopies {
             source: ObjectId(source),
             count: None,
         }),
+        spacing_mm: guard.prefs.object_distance(),
         ..AutoArrange::new(frame)
     };
     copies::badge(&copies::plan(&settings, &p.members[0], &p.obstacles))
@@ -2593,7 +2618,7 @@ fn copy_plan(
         .clone()
         .unwrap();
     let source = a.copies.unwrap().source;
-    let p = pass::prepare(doc, ObjectId(g), knife);
+    let p = pass::prepare(doc, ObjectId(g), knife, &Default::default());
     let member = p.members.iter().find(|m| m.key == source).unwrap();
     let settings = AutoArrange { frame, ..a };
     copies::plan(&settings, member, &p.obstacles)
@@ -2601,8 +2626,16 @@ fn copy_plan(
 
 #[test]
 fn the_badge_counts_while_the_frame_is_drawn() {
+    let counts = [5.0, 20.0].map(badge_while_drawn);
+    assert_ne!(counts[0], counts[1], "fewer fit at 20 mm");
+}
+
+/// The badge with `mm` between objects in Settings; the group that is made
+/// holds as many.
+fn badge_while_drawn(mm: f64) -> String {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    s.lock().unwrap().prefs.object_distance_mm = mm;
     let a = import_square(&s);
     select(&s, &[a]);
     let (mut h, _) = rig(&dir, s.clone());
@@ -2640,6 +2673,7 @@ fn the_badge_counts_while_the_frame_is_drawn() {
     // The group holds what the badge said.
     let g = auto_groups(&s)[0].0;
     assert_eq!(format!("{} copies", units(&s, g).len()), want);
+    want
 }
 
 #[test]
@@ -2817,7 +2851,10 @@ fn new_copies_of_a_turned_source_show_as_the_pass_makes_them() {
     assert!(want.count > 2, "{}", want.count);
     // New copies that lie turned, as the source does.
     assert!(
-        want.arranged.places.iter().any(|p| p.key >= 2 && p.turned),
+        want.arranged
+            .places
+            .iter()
+            .any(|p| p.key >= 2 && p.is_turned()),
         "{:?}",
         want.arranged.places
     );
@@ -2883,8 +2920,14 @@ fn the_frame_tool_counts_around_the_same_obstacles_as_the_pass() {
         let guard = s.lock().unwrap();
         let knife = flatcraft_engine::commands::knife_of(&guard);
         let doc = &guard.doc().document;
-        let p =
-            flatcraft_engine::auto_group::copies::prepare_source(doc, ObjectId(a), knife).unwrap();
+        let p = flatcraft_engine::auto_group::copies::prepare_source(
+            doc,
+            ObjectId(a),
+            knife,
+            &Default::default(),
+            guard.prefs.object_distance(),
+        )
+        .unwrap();
         let outline_box =
             flatcraft_engine::commands::arrange_bounds(doc.get(ObjectId(outline)).unwrap(), knife)
                 .unwrap();
@@ -2896,7 +2939,15 @@ fn the_frame_tool_counts_around_the_same_obstacles_as_the_pass() {
     let after = {
         let guard = s.lock().unwrap();
         let knife = flatcraft_engine::commands::knife_of(&guard);
-        sorted(pass::prepare(&guard.doc().document, ObjectId(g), knife).obstacles)
+        sorted(
+            pass::prepare(
+                &guard.doc().document,
+                ObjectId(g),
+                knife,
+                &Default::default(),
+            )
+            .obstacles,
+        )
     };
     assert_eq!(before.len(), after.len(), "{before:?} {after:?}");
     for (p, q) in before.iter().zip(&after) {
@@ -3061,7 +3112,7 @@ fn a_source_with_nothing_to_count_is_prepared_once_per_drag() {
     let sn = snap(&mut h);
     assert_eq!(sn.copy_badge, None);
     let doc = s.lock().unwrap().doc().id();
-    let (d, src, _, p) = app(&h).ui.prepare.copy_prepared.clone().unwrap();
+    let ([d, src, ..], p) = app(&h).ui.prepare.copy_prepared.clone().unwrap();
     assert_eq!((d, src), (doc, a));
     assert!(p.is_none(), "the answer is kept");
 }
@@ -3101,10 +3152,11 @@ fn field_value(h: &AppHarness, label: &str) -> String {
 /// Hovers the field labelled `label` and tells whether a card with `text`
 /// shows.
 fn field_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();
-    let at = field(h, label).center();
+    let at = card_spot(label, field(h, label));
     h.hover_at(at);
     h.run_plan();
     h.run_plan();
@@ -3445,6 +3497,7 @@ fn both_sections_offer_turn_into_a_normal_group() {
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let card_shows = |h: &mut AppHarness, card: &str| {
+        let card = &flatcraft::ui::groups::full(card);
         let before = h.query_all_by_label_contains(card).count();
         let at = make_plain_button(h).center();
         h.hover_at(at);

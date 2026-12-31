@@ -246,6 +246,8 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         force: 18,
         passes: 1,
         tool,
+        panel: None,
+        names_tool: true,
         hand_actions: Vec::new(),
         machine_changes: Vec::new(),
         note: String::new(),
@@ -289,11 +291,15 @@ fn alone(check: StartCheck, keyboard: bool) -> DialogHarness {
 fn in_quiet(check: StartCheck, keyboard: bool) -> DialogHarness {
     let mut sc = StartChecks::default();
     sc.cards.push(check);
+    let watch = common::cards::Watch::default();
+    let cards = watch.started();
     let mut h = Harness::builder()
         .with_size([900.0, 900.0])
         .with_context_setup(flatcraft::ui::fonts::install)
         .build_ui_state(
-            |ui, st: &mut Alone| {
+            move |ui, st: &mut Alone| {
+                // Checks the hover cards when the window is dropped.
+                let _ = &watch;
                 let t = Tokens::dark();
                 ui.set_max_width(flatcraft::ui::metrics::JOBS_PANEL_W);
                 let job = st.sc.cards[0].job;
@@ -308,6 +314,7 @@ fn in_quiet(check: StartCheck, keyboard: bool) -> DialogHarness {
                 answers: Vec::new(),
             },
         );
+    cards.on(&h.ctx);
     h.run(); // run: the card alone, no workers to wait for
     h
 }
@@ -1785,20 +1792,20 @@ fn the_recall_texts_are_plain() {
     assert_eq!(recall::HEADING, "Different from your last good cut");
     assert_eq!(
         recall::HEADING_CARD,
-        "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
+        "Compares these values with your newest cut of this material on this machine that you rated Worked.\nA kiss cut is compared with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
     );
     assert_eq!(recall::USE, "Use those");
     assert_eq!(
         recall::USE_CARD,
-        "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo. Handy when something changed by accident, or when you want what worked last time."
+        "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo.\nHandy when something changed by accident, or when you want what worked last time."
     );
     assert_eq!(
         recall::USE_CHECK_CARD,
-        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This card goes, and a new one with those values shows once the job, now at the end of this machine's line, has its turn. Nothing is cut until you start it."
+        "Puts the values of your last good cut back on the design and sends it again. Nothing is cut until you start it.\nThese are force, speed, passes and blade depth, as one change you can undo. This card goes, and a new one shows once the job, now at the end of this machine's line, has its turn."
     );
     assert_eq!(
         recall::USE_CHECK_CARD_HPGL,
-        "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter."
+        "Puts the passes and the blade depth of the last good cut back on the design and sends it again.\nIt is one step you can undo. Force and speed stay with the cutter."
     );
     assert_eq!(
         recall::ONE_OFF_WHY,
@@ -2031,15 +2038,17 @@ fn use_those_is_dimmed_between_steps() {
         g.use_transports(Box::new(Instantly));
         let job = &mut g.doc_mut().document.job;
         let material = job.primary().material_id.clone();
-        job.steps.push(flatcraft_core::document::Step::new(
+        let mut second = flatcraft_core::document::Step::new(
             flatcraft_core::document::StepId(2),
             "Second",
             material,
-        ));
+        );
+        // Not the force of the good cut.
+        second.force = Some(18);
+        job.steps.push(second);
         common::square_in_step(&mut g, 2);
     }
     set_step(&s, json!({ "speed": 3, "passes": 1 }));
-    // Step 2 cuts at the material's force: not the good cut's.
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
     let (mut h, clock) = sent(&dir, &s, "Send to Workbench test");
     press(&mut h, "Start cutting");
@@ -2778,9 +2787,10 @@ fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarnes
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let long = "A folder with a rather long name for all the projects";
     let deep = dir
         .path()
-        .join("A folder with a rather long name for all the projects")
+        .join(long)
         .join("Cards and stickers for the summer fair this year")
         .join("Projects");
     std::fs::create_dir_all(&deep).unwrap();
@@ -2796,6 +2806,7 @@ fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarnes
     let mut h = common::harness_sized(&dir, s.clone(), size, 8, move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
+    common::cards::long_name(&h.ctx, long);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
@@ -3607,4 +3618,67 @@ fn a_line_about_the_tool_is_easy_to_notice() {
     assert_eq!(ink(&hidden), Some(t.text_dim));
     let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
     assert!(todo.bottom() <= h.get_by_label(note).rect().top());
+}
+
+/// A cutter whose panel sets the force: the check says what to set there,
+/// under the material, with a card.
+#[test]
+fn the_check_of_a_cutter_with_a_panel_says_what_to_set() {
+    let (_dir, _s, mut h, _clock) = hpgl_check(1, true);
+    to_jobs(&mut h);
+    let line = flatcraft_engine::materials::NO_PANEL_VALUE;
+    assert_eq!(first_check(&h).panel.as_deref(), Some(line));
+    beside(&h, "Material", line);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    // The line about the blade stands over it: it may have to scroll.
+    h.get_by_label(line).scroll_to_me();
+    h.run_plan();
+    h.get_by_label(line).hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(&flatcraft::ui::groups::full(
+        flatcraft_engine::materials::NO_PANEL_VALUE_CARD,
+    ));
+}
+
+/// A blade of an HPGL cutter has no cap with numbers: no row asks to turn one.
+/// With several blades the row has the name of the blade.
+#[test]
+fn an_hpgl_check_asks_for_no_blade_cap() {
+    let (_dir, s, mut h, _clock) = hpgl_check(1, true);
+    to_jobs(&mut h);
+    let row = |h: &AppHarness| h.query_by_role_and_label(Role::CheckBox, "Blade").is_some();
+    assert!(!row(&h));
+    assert!(h.query_by_label(start_check::BLADE_SUB).is_none());
+    let runner = s.lock().unwrap().jobs.clone();
+    for job in runner.jobs() {
+        runner.cancel(job.id);
+    }
+    step_until(&mut h, "the job is gone", |_| {
+        runner.jobs().iter().all(|j| !j.state.is_active())
+    });
+    drop(h);
+    {
+        let mut g = s.lock().unwrap();
+        let m = g
+            .machines
+            .for_profile("jinka-xl-pro-721")
+            .unwrap()
+            .id
+            .clone();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.38,
+            numbered_cap: false,
+            name: "Sixty".into(),
+        };
+        g.add_tool(&m, new, Some(45.0)).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = sent(&dir, &s, "Send to Jinka");
+    to_jobs(&mut h);
+    assert!(row(&h));
+    beside(&h, "Blade", "45° blade");
+    assert!(h.query_by_label(start_check::BLADE_SUB).is_none());
 }

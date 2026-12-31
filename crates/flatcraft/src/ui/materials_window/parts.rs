@@ -71,7 +71,7 @@ fn heads(ui: &mut Ui, st: &mut MaterialsWindowState, cols: &[Column], t: &Tokens
                 card(
                     &r,
                     c.label(),
-                    &format!("{} {}", c.hint(), text::SORT_HINT),
+                    &crate::ui::groups::with_more(c.hint(), text::SORT_HINT),
                     None,
                     false,
                 );

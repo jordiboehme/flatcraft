@@ -54,10 +54,21 @@ pub const RATING_MAX_H: f32 = 16.0 * ROW;
 pub const FONT_PICKER_W: f32 = RIGHT_PANEL_W - 2.0 * PANEL_PAD_X;
 /// The most height of the font picker's list: ten rows.
 pub const FONT_LIST_H: f32 = 10.0 * ROW;
+/// The list of blades: its width, for a name and what the blade is for.
+pub const BLADE_PICKER_W: f32 = 340.0;
+/// The hand picker: its width, wider than the panel so that a sample has
+/// room beside the name, and the height of a row.
+pub const HAND_PICKER_W: f32 = 316.0;
+pub const HAND_ROW: f32 = 44.0;
 /// The size of a family's name drawn in its own letters in the picker.
 pub const FONT_NAME: f32 = TEXT_TITLE;
+/// How long the pointer rests on a thing until its hover card grows to the
+/// full text, in seconds from the moment the card shows.
+pub const CARD_GROWS_AFTER_S: f64 = 2.0;
 /// A compact icon button (a panel's small actions, the Objects toggles).
 pub const ICON_BUTTON: f32 = 22.0;
+/// The field of a number with minus and plus: three digits.
+pub const NUMBER_FIELD: f32 = 36.0;
 /// A section header in a panel.
 pub const SECTION_HEADER: f32 = 28.0;
 /// The header of a section's Advanced part.
@@ -240,6 +251,10 @@ pub const WINDOW_BAR: f32 = 48.0;
 pub const BUTTON_MIN_W: f32 = 64.0;
 /// The width of a small dialog with one field (Save as, Delete).
 pub const SMALL_DIALOG_W: f32 = 360.0;
+/// The width of the picker of earlier cuts, and the pitch of its rows: a
+/// picture beside three lines.
+pub const PICKER_W: f32 = 880.0;
+pub const PICKER_ROW: f32 = 72.0;
 /// The slot of a marker dot before a line of text (a severity, a grade).
 pub const MARKER_W: f32 = SPACE_8;
 /// The swatch of a legend row: a line sample on the mat colour.

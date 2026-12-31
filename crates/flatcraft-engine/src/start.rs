@@ -349,7 +349,7 @@ fn counts(o: &Object, left: &LeftOut) -> bool {
 }
 
 /// Whether a pen draws `o`.
-fn is_drawn(doc: &Document, o: &Object) -> bool {
+pub(crate) fn is_drawn(doc: &Document, o: &Object) -> bool {
     doc.job
         .step(o.step)
         .is_some_and(|step| step.tool == Tool::Pen)
@@ -357,16 +357,22 @@ fn is_drawn(doc: &Document, o: &Object) -> bool {
 
 /// The box of what is cut or drawn of `o`. A pen draws every line as it is
 /// ([`crate::job::JobInput::for_step`]).
-fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
+pub(crate) fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
+    crate::cutgeom::cut_bounds(&drawn(doc, o), knife)
+}
+
+/// `o` with the lines that [`drawn_bounds`] has the box of.
+pub(crate) fn drawn<'a>(doc: &Document, o: &'a Object) -> std::borrow::Cow<'a, Object> {
+    use std::borrow::Cow;
     if !is_drawn(doc, o) {
-        return crate::cutgeom::cut_bounds(o, knife);
+        return Cow::Borrowed(o);
     }
     let cut = CutOptions {
         mode: CutMode::AllLines,
         ..o.cut
     };
     let lines = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, cut);
-    crate::cutgeom::cut_bounds(&lines, knife)
+    Cow::Owned(lines)
 }
 
 /// The blade steps of `doc` that cut something.
@@ -661,7 +667,7 @@ fn cuts_a_ring(o: &Object) -> bool {
 /// it, as wide as it is. The box does not know that, and the exact cut takes
 /// too long to work out for a frame. It matters only for a distance smaller
 /// than this, about half the width of the bridge.
-fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
+pub(crate) fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
     let mut out = Vec2::ZERO;
     // A pen draws without them.
     let bridges = |o: &&Object| is_cut_or_was(o, left) && !is_drawn(doc, o);
@@ -690,7 +696,7 @@ fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
 }
 
 /// The part of the line from `p` to `q` inside `r`.
-fn clipped(p: Point, q: Point, r: Rect) -> Option<(Point, Point)> {
+pub(crate) fn clipped(p: Point, q: Point, r: Rect) -> Option<(Point, Point)> {
     let d = q - p;
     let (mut from, mut to) = (0.0_f64, 1.0_f64);
     for (at, step, lo, hi) in [(p.x, d.x, r.x0, r.x1), (p.y, d.y, r.y0, r.y1)] {
@@ -1134,6 +1140,12 @@ impl CutPlace {
     }
 }
 
+/// Whether `plotter` writes a file for another app: as Layout has it, never
+/// mirrored and never moved. The other app does both.
+pub(crate) fn written_as_layout(plotter: &PlotterProfile) -> bool {
+    matches!(plotter.protocol, Protocol::Export { .. })
+}
+
 /// How the cut of `doc` lies on `plotter`, the preset of the whole job
 /// ([`crate::session::Session::plotter_of_job`]). `doc` is the whole document,
 /// before a one-off send narrows it. An export machine writes its file as
@@ -1145,7 +1157,7 @@ pub fn cut_place(
     knife: Knife,
     default_mm: f64,
 ) -> CutPlace {
-    if matches!(plotter.protocol, Protocol::Export { .. }) {
+    if written_as_layout(plotter) {
         return CutPlace::default();
     }
     let flip = cut_flip(doc, facts, knife);

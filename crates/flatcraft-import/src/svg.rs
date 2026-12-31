@@ -14,15 +14,10 @@ use usvg::tiny_skia_path::{PathSegment, Transform};
 
 use crate::{ImportError, ImportWarning};
 
-pub use guard::{MAX_ARC_CURVES, MAX_SEGMENTS};
+pub use guard::{MAX_ARC_CURVES, MAX_IMPORT_SEGMENTS, MAX_SEGMENTS, PATH_SEGMENTS};
 
 /// Largest accepted input, compressed or decompressed.
 pub(crate) const MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
-
-/// The stack of an import, in bytes. usvg walks groups, clips and patterns
-/// by recursion, and the depth it allows needs more than the 2 MB a thread
-/// has. Only what is used takes memory.
-const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Result of an SVG import.
 #[derive(Debug, Clone)]
@@ -252,15 +247,8 @@ pub(crate) fn import_svg_capped(
     fonts: Arc<usvg::fontdb::Database>,
     cap: usize,
 ) -> Result<SvgImport, ImportError> {
-    std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .name("svg-import".into())
-            .stack_size(STACK_BYTES)
-            .spawn_scoped(s, || import_here(bytes, fonts, cap))
-            .map_err(|e| ImportError::Parse(format!("there is no room to read it ({e})")))?
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    // usvg walks groups, clips and patterns by recursion.
+    crate::on_a_large_stack("svg-import", || import_here(bytes, fonts, cap))
 }
 
 fn import_here(

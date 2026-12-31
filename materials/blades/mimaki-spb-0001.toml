@@ -1,0 +1,7 @@
+# Mimaki, page "Features of cutter blade". Mimaki prints no angle.
+id = "mimaki-spb-0001"
+name = "Mimaki SPB-0001"
+maker = "Mimaki"
+suits = "vinyl"
+offset_mm = 0.30
+shank_mm = 1.5

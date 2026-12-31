@@ -19,7 +19,7 @@ use super::tool_card::Values;
 /// The title of the Bridges part of Cut.
 pub const BRIDGES: &str = "Bridges";
 /// Its hover card.
-pub const BRIDGES_CARD: &str = "The selected bridges: how wide they are and what they hold. A bridge keeps a strip of waste where it crosses a cut, so a part stays joined to the rest.";
+pub const BRIDGES_CARD: &str = "The selected bridges: how wide they are and what they hold.\nA bridge keeps a strip of waste where it crosses a cut, so a part stays joined to the rest.";
 
 /// The New bridges block's id (its open state is remembered under it),
 /// title and card.
@@ -106,7 +106,7 @@ fn width_row(
     value: f64,
     mixed: bool,
 ) -> Option<f64> {
-    let card = format!("{WIDTH_CARD} {}", calc::hint(Kind::Length));
+    let card = calc::with_hint(WIDTH_CARD, Kind::Length);
     let mut v = value;
     let mut typed = false;
     blocks::row(ui, label, &card, None, |ui| {

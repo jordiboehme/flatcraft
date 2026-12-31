@@ -433,6 +433,41 @@ fn preset_in_use_is_not_deleted() {
     assert!(app(&h).ui.toasts.iter().any(|t| t.text.contains("in use")));
 }
 
+/// The plotter ignores an FC value of 100 or more, so nobody types one. A
+/// stored 100 loads, shows as it is and stays with the other changes.
+#[test]
+fn the_fc_value_goes_up_to_99() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let own = "id = \"fc100\"\nname = \"fc100\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 100 } }\n";
+    std::fs::write(plotters.join("fc100.toml"), own).unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "fc100");
+    let shown = |h: &AppHarness| {
+        let label = value(h, "FC value");
+        h.get_by_label(&label).accesskit_node().value()
+    };
+    let fc = || {
+        let p = store(&s).plotter("fc100").unwrap();
+        p.knife_compensation.fc_value()
+    };
+    assert_eq!((shown(&h).as_deref(), fc()), (Some("100"), 100));
+    type_into(&mut h, "Scale x", "1.01");
+    click(&mut h, "Save");
+    assert_eq!(store(&s).plotter("fc100").unwrap().scale_x, 1.01);
+    assert_eq!((shown(&h).as_deref(), fc()), (Some("100"), 100));
+    type_into(&mut h, "FC value", "99");
+    click(&mut h, "Save");
+    assert_eq!(fc(), 99);
+    type_into(&mut h, "FC value", "100");
+    assert!(h.query_by_label_contains("give at most 99").is_some());
+    let card = flatcraft::ui::tools::Setting::FcValue.card();
+    assert!(card.ends_with("FlatCraft accepts 0 to 99, and a stored 100 stays."));
+}
+
 #[test]
 fn a_preset_a_machine_uses_is_not_deleted() {
     let dir = tempfile::tempdir().unwrap();
@@ -1566,7 +1601,7 @@ fn the_corner_switch_dims_with_its_reason() {
         assert!(ticked(h, CORNERS), "on by default");
         let card = card_of(h, CORNERS);
         assert!(card.contains(pw::CORNERS_PANEL_NOTE), "{card}");
-        assert!(card.contains("A job you stop"), "{card}");
+        assert!(card.contains("After a stopped job"), "{card}");
     });
     with("Jinka XL Pro 721", &mut |h| check(h, Why::FixedSpeedForm));
     // Nobody can turn on a speed here, so the card does not send the
@@ -1701,7 +1736,7 @@ fn the_corner_switch_of_a_pen_preset_leads_to_a_usable_one() {
 /// speed is set, and no other one does.
 #[test]
 fn the_vevor_eh_720ts_says_why_the_switch_starts_off() {
-    const WHY: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
+    const WHY: &str = "This cutter stores every speed in its panel. Nobody knows yet if that wears it out, so this starts off.";
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = copy_of(&dir, &s, "Vevor EH-720TS");
@@ -1717,7 +1752,7 @@ fn the_vevor_eh_720ts_says_why_the_switch_starts_off() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = copy_of(&dir, &s, "Vevor SK-720T");
-    assert!(!card_of(&mut h, CORNERS).contains("wear it out"));
+    assert!(!card_of(&mut h, CORNERS).contains("wears it out"));
 }
 
 /// Host starts with the blade offset the page shows.
@@ -1861,4 +1896,33 @@ fn an_hpgl_usb_preset_dims_speed_without_a_range() {
     click(&mut h, "Save");
     let t = plotter_toml(&dir, "user-my-vevor");
     assert_eq!(t["protocol"]["Hpgl"]["speed"].as_integer(), Some(20));
+}
+
+/// On a Silhouette that FlatCraft steers 0.9 is the size of the blade.
+#[test]
+fn the_host_offset_knows_the_size_of_a_blade() {
+    let size = "That looks like the size of the blade. The offset is half of it: 0.45 mm.";
+    for (from, hints) in [("silhouette-cameo-2", true), ("jinka-xl-pro-721", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let plotters = dir.path().join("profiles/plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        let own = format!(
+            "id = \"own\"\nname = \"own\"\ninherits = \"{from}\"\nknife_compensation = {{ Host = {{ offset_mm = 0.3, pivot_threshold_deg = 0.0 }} }}\n"
+        );
+        std::fs::write(plotters.join("own.toml"), own).unwrap();
+        let s = session(&dir);
+        let mut h = harness(&dir, &s);
+        open(&mut h, "Plotters");
+        click(&mut h, "own");
+        assert!(h.query_by_label(size).is_none());
+        type_into(&mut h, "Host offset (mm)", "0.9");
+        assert_eq!(h.query_by_label(size).is_some(), hints, "{from}");
+        if hints {
+            click(&mut h, "Use 0.45");
+            assert!(h.query_by_label(size).is_none());
+            let label = value(&h, "Host offset (mm)");
+            let shown = h.get_by_label(&label).accesskit_node().value();
+            assert_eq!(shown.as_deref(), Some("0.45"));
+        }
+    }
 }

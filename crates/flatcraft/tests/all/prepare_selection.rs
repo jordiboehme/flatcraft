@@ -106,6 +106,94 @@ fn a_key_burst_is_one_undo_step() {
     assert!((object_centre(&s, a) - start - kurbo::Vec2::new(3.0, 0.0)).hypot() < 1e-9);
 }
 
+/// What reads the plan in Layout waits while arrow keys move something, and
+/// follows once they are quiet: the job dot of the collapsed panel, the check of
+/// the import report and the kept and waste overlay.
+#[test]
+fn what_reads_the_plan_follows_after_a_key_burst() {
+    for what in ["dot", "report", "overlay"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let a = import_square(&s);
+        // Too thin to cut, so there is something to report.
+        let hair = json!({ "name": "hair", "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="150" y="150" width="0.05" height="20"/></svg>"# });
+        let found = {
+            let mut s = s.lock().unwrap();
+            s.execute("object.import_svg", hair, Origin::User).unwrap()
+        };
+        select(&s, &[a]);
+        let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let clock = now.clone();
+        // Only the narrow window collapses the panel.
+        let width = if what == "dot" { 1000.0 } else { 1400.0 };
+        let mut h = common::harness_sized(&dir, s.clone(), [width, 900.0], 8, move |a| {
+            a.with_clock(move || *clock.lock().unwrap())
+        });
+        to_layout(&mut h);
+        let doc = s.lock().unwrap().doc().id();
+        let st = &mut app_mut(&mut h).ui.prepare;
+        match what {
+            "report" => {
+                let card = flatcraft::ui::report::ImportCard::from_result(doc, "x".into(), &found);
+                st.report = Some(card.expect("a card"));
+            }
+            "overlay" => st.show_kept_waste = true,
+            _ => {}
+        }
+        h.run_plan();
+        let plan = |h: &AppHarness| app(h).ui.cut.job().unwrap_or_else(|| panic!("{what}"));
+        let first = plan(&h);
+        press(&mut h, Modifiers::NONE, egui::Key::ArrowRight);
+        assert!(std::sync::Arc::ptr_eq(&first, &plan(&h)), "{what}");
+        advance(&now, 600);
+        h.run_plan();
+        assert!(!std::sync::Arc::ptr_eq(&first, &plan(&h)), "{what}");
+        assert!(app(&h).ui.prepare.nudge.is_none());
+    }
+}
+
+/// A group by shape beside what the arrow keys move waits for the last press,
+/// then it is packed once, in the same undo step.
+#[test]
+fn a_group_by_shape_waits_for_the_end_of_a_key_burst() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = square_at(&s, 65.0);
+    let made = json!({
+        "ids": [a],
+        "fit": "shapes",
+        "frame": { "x": 10.0, "y": 10.0, "w": 70.0, "h": 70.0 },
+    });
+    let run = |id: &str, params: Value| {
+        let mut s = s.lock().unwrap();
+        s.execute(id, params, Origin::User).unwrap();
+    };
+    run("group.auto_arrange", made);
+    select(&s, &[b]);
+    let (mut h, now) = clocked(&dir, &s);
+    to_layout(&mut h);
+    let packs = || s.lock().unwrap().shape_work().packs;
+    let (was, before) = (packs(), undo_len(&s));
+    for _ in 0..3 {
+        press(&mut h, Modifiers::NONE, egui::Key::ArrowDown);
+        advance(&now, 100);
+    }
+    assert_eq!(packs(), was);
+    // The key is held for longer than the pause that ends a burst.
+    h.key_down(egui::Key::ArrowDown);
+    h.run_plan();
+    advance(&now, 700);
+    h.run_plan();
+    assert_eq!(packs(), was);
+    h.key_up(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(packs(), was + 1);
+    assert!(app(&h).ui.prepare.nudge.is_none());
+    h.run_plan();
+    assert_eq!((packs(), undo_len(&s)), (was + 1, before + 1));
+}
+
 #[test]
 fn arrows_are_ignored_in_a_text_field() {
     let dir = tempfile::tempdir().unwrap();
@@ -686,8 +774,10 @@ fn a_hidden_selection_has_no_handles_and_does_not_drag() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_by_label_contains(flatcraft::ui::canvas::HIDDEN_CARD)
-            .is_some(),
+        h.query_by_label_contains(&flatcraft::ui::groups::full(
+            flatcraft::ui::canvas::HIDDEN_CARD
+        ))
+        .is_some(),
         "the hidden box's card"
     );
     let (before, undo) = (bounds(&s, a), common::undo_len(&s));
@@ -768,8 +858,10 @@ fn a_shown_object_over_a_hidden_box_has_no_hidden_card() {
         h.hover_at(middle);
         h.run_plan();
         h.run_plan();
-        h.query_by_label_contains(flatcraft::ui::canvas::HIDDEN_CARD)
-            .is_some()
+        h.query_by_label_contains(&flatcraft::ui::groups::full(
+            flatcraft::ui::canvas::HIDDEN_CARD,
+        ))
+        .is_some()
     };
     assert!(!hidden_card(&mut h), "the shown object is on top");
     exec(

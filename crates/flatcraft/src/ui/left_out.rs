@@ -152,6 +152,7 @@ pub fn left_out_notes(
         };
         let detail = (names.len() > 1).then(|| name_list(&names, NAMES_SHOWN));
         let fix_action = super::report::fix_action(doc_id, &fix);
+        let fix_card = super::groups::by_sentence(&fix.description);
         let mut buttons = vec![blocks::HintButton {
             label: select_label(ids.len()),
             card: SELECT_CARD,
@@ -160,7 +161,7 @@ pub fn left_out_notes(
         if fix_action.is_some() {
             buttons.push(blocks::HintButton {
                 label: &fix.label,
-                card: &fix.description,
+                card: &fix_card,
                 why: None,
             });
         }

@@ -343,8 +343,9 @@ fn grid(obs: &[Merged], prior: &Prior) -> Vec<f64> {
 }
 
 /// The fit of a type: every comparable cut of its products and of the
-/// type-only reports, with the type's start prior. `exclude_product` leaves
-/// one product's cuts out (own cuts count for their canonical id).
+/// type-only reports, with the type's start prior on the machine of `ctx`.
+/// `exclude_product` leaves one product's cuts out (own cuts count for their
+/// canonical id).
 pub fn fit_type(
     ctx: &ObsContext,
     type_ref: &MaterialRef,
@@ -352,10 +353,12 @@ pub fn fit_type(
     exclude_product: Option<&str>,
 ) -> Posterior {
     let pool = observations_except(ctx, type_ref, key, exclude_product);
+    let machine = ctx.materials.machine(ctx.this_model);
+    let starts = machine.map_or_else(Vec::new, |m| ctx.materials.starts_on(m, &type_ref.start));
     let prior = Prior {
         normals: starts_prior(
             ctx.materials,
-            type_ref.start.iter().filter(|s| start_in_key(s, key)),
+            starts.iter().filter(|s| start_in_key(s, key)),
         )
         .into_iter()
         .collect(),

@@ -1,0 +1,9 @@
+# Airmark and Sollex, blade sheets for Summa. No sheet of Summa itself was found.
+id = "summa-391-358"
+name = "Summa 391-358"
+maker = "Summa"
+suits = "blue cap, thick material"
+angle_deg = 55.0
+offset_mm = 0.90
+shank_mm = 2.0
+note = "It goes into the gold holder."

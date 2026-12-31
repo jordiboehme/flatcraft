@@ -481,7 +481,7 @@ fn create_has_the_shapes_split_button() {
     assert!(
         shapes
             .description
-            .starts_with("Draw a shape: a line, rectangle")
+            .starts_with("Draws a shape: a line, rectangle")
     );
 }
 
