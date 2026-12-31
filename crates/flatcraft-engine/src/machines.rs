@@ -613,9 +613,14 @@ pub fn same_plotter(profiles: &ProfileStore, a: &str, b: &str) -> bool {
 /// `machine` ([`ProfileStore::lined_up`]): the one way from a preset to a job,
 /// so its picture, its plan and its bytes cannot differ.
 ///
-/// The machine's own zero counts for a plotter over USB of the model it is,
-/// and for the simulator that plays it. A file and the test machine have the
-/// shipped value, as everybody without a machine.
+/// The machine's own zero counts for a plotter over USB and for the simulator
+/// that plays it. A file and the test machine have the shipped value, as
+/// everybody without a machine. Nor does it count for a `preset_id` of
+/// another model than that of the machine. What keeps a zero with the plotter
+/// it was measured on is
+/// [`Session::set_machine_preset`](crate::session::Session::set_machine_preset),
+/// which takes only presets of the same model: nothing here sees that a file
+/// was changed by hand.
 ///
 /// Never for a job that is frozen or stored: that one has its preset.
 pub fn lined_up_on(

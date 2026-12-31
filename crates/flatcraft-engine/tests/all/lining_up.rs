@@ -14,14 +14,14 @@ use flatcraft_device::{
     MatField, Media, OwnValue, PlotterProfile, PlotterZero, PresetInfo, ProfileStore, Protocol,
     TransportSpec, ValueFrom,
 };
-use flatcraft_engine::cut_list::EntryId;
+use flatcraft_engine::cut_list::{EntryId, take};
 use flatcraft_engine::job::{self, JobInput};
 use flatcraft_engine::jobs::runner::TransportFactory as _;
 use flatcraft_engine::jobs::send::click;
 use flatcraft_engine::jobs::state::{Check, JobState, Payload};
 use flatcraft_engine::jobs::usb::PlotterTransports;
 use flatcraft_engine::jobs::{FrozenJob, freeze};
-use flatcraft_engine::machines::{FILE_NAME, MachineId, Machines};
+use flatcraft_engine::machines::{FILE_NAME, MachineId, MachineKind, Machines, kind};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_engine::simulate;
@@ -560,8 +560,31 @@ fn a_mat_without_room_says_why() {
     let e = e.unwrap_err().to_string();
     assert!(e.contains("nothing is left to cut"), "{e}");
     // Another mat of the plotter is not to blame, and it can be cut.
-    run(&mut s, "job.set_media", json!({ "id": "mat-12x24" }));
+    let other = run(&mut s, "job.set_media", json!({ "id": "mat-12x24" }));
+    assert_eq!(other["cannot"], Value::Null, "{other}");
+    assert!(other["cutting_area_mm"].is_object(), "{other}");
     frozen(&s, &m);
+    // It can be picked all the same, and the answer says why nothing is cut.
+    let back = run(&mut s, "job.set_media", json!({ "id": MAT }));
+    assert_eq!(back["media_id"], MAT);
+    assert_eq!(back["cutting_area_mm"], Value::Null, "{back}");
+    let why = back["cannot"].as_str().unwrap();
+    assert!(why.contains("nothing is left to cut"), "{why}");
+}
+
+/// Every place is outside a mat without room, so what is made on it says so.
+#[test]
+fn on_a_mat_without_room_everything_is_outside() {
+    let d = dirs();
+    let (mut s, m) = on(&d, CAMEO);
+    let id = square(&mut s, 50.0, 60.0);
+    let copies = json!({ "id": id, "count": 1, "gap_mm": 5.0 });
+    let good = run(&mut s, "object.copies", copies.clone());
+    assert_eq!(good["outside_area"], json!([]), "{good}");
+    mat_value(&mut s, [0.0, 14.5]);
+    s.set_plotter_zero(&m, zero([304.8, 14.5])).unwrap();
+    let bad = run(&mut s, "object.copies", copies);
+    assert_eq!(bad["outside_area"], bad["ids"], "{bad}");
 }
 
 #[test]
@@ -687,6 +710,47 @@ fn a_zero_that_cannot_be_is_refused_with_its_reason() {
     s.set_plotter_zero(&m, zero(PLOTTER_AT)).unwrap();
     let saved = Machines::read(d.config.path()).unwrap();
     assert_eq!(saved.get(&m).unwrap().zero, zero(PLOTTER_AT));
+}
+
+/// Only a plotter over USB has a zero of its own.
+#[test]
+fn a_file_an_export_and_a_test_machine_take_no_zero() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut all = s.profiles.plotters();
+    all.extend(s.profiles.developer_plotters());
+    let kinds = [MachineKind::File, MachineKind::Export, MachineKind::Test];
+    for want in kinds {
+        let of_kind = |p: &&PresetInfo| {
+            !p.simulator && s.profiles.plotter(&p.id).is_ok_and(|p| kind(&p) == want)
+        };
+        let info = all.iter().find(of_kind).unwrap().clone();
+        let m = s.machines.add(&info, false);
+        s.machines.save(d.config.path()).unwrap();
+        for zero in [zero(PLOTTER_AT), PlotterZero::default()] {
+            let e = s.set_plotter_zero(&m, zero).unwrap_err();
+            assert!(e.contains("drives over USB"), "{want:?}: {e}");
+        }
+        assert!(s.machines.get(&m).unwrap().zero.is_empty());
+    }
+}
+
+/// The picture of an entry has the area that the machine can cut on the mat.
+#[test]
+fn the_picture_of_the_cut_list_shows_the_mat_of_the_machine() {
+    let d = dirs();
+    let (mut s, m) = on(&d, CAMEO);
+    square(&mut s, 50.0, 60.0);
+    let picture = |s: &Session| {
+        let taken = take::snapshot(s, s.doc().id(), None, Some(&m.0)).unwrap();
+        taken.finish().unwrap().2
+    };
+    let plain = picture(&s);
+    assert!(!plain.is_empty() && plain == picture(&s));
+    mat_value(&mut s, MAT_AT);
+    // The plotter starts 8 mm further in.
+    s.set_plotter_zero(&m, zero([20.0, 14.5])).unwrap();
+    assert!(plain != picture(&s), "the area is the same");
 }
 
 /// Only presets of the same model are offered, so its zero stays with a

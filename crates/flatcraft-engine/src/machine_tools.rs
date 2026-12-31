@@ -29,6 +29,8 @@ const BLADE: &str = "blade";
 const PEN: &str = "pen";
 
 pub const MACHINE_GONE: &str = "That machine is gone.";
+/// Refusal of a zero for a file, an export or the test machine.
+pub const NO_ZERO: &str = "Only a plotter that FlatCraft drives over USB has a zero of its own.";
 /// Refusal of a change of the list while a job cuts. The window dims the
 /// tools with it.
 pub const JOB_RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
@@ -699,7 +701,7 @@ impl Session {
 
     /// The person's zero of the plotter of `machine`, saved at once; an empty
     /// one goes back to the value FlatCraft ships. Refused with the reason
-    /// when it cannot be. Gives how many jobs of the machine that have not
+    /// when it cannot be, and for a machine that is no plotter over USB. Gives how many jobs of the machine that have not
     /// started keep the place they were made for: a job is frozen when it is
     /// sent, so this is allowed while one runs, too.
     pub fn set_plotter_zero(
@@ -708,7 +710,11 @@ impl Session {
         zero: PlotterZero,
     ) -> Result<usize, String> {
         self.update_machine(machine, |s, m| {
-            zero.validate(&preset_of(s, m)?)?;
+            let preset = preset_of(s, m)?;
+            if machines::kind(&preset) != MachineKind::Usb {
+                return Err(NO_ZERO.into());
+            }
+            zero.validate(&preset)?;
             m.zero = zero;
             Ok(())
         })?;

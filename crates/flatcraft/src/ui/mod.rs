@@ -3844,7 +3844,10 @@ impl FlatCraftApp {
             // Of the preset the machine it goes to cuts it with, also while
             // that has a bad value.
             let plan = s.plan_plotter().ok();
-            let shown = plan.clone().or_else(|| {
+            // Beside a roll that is only a guide Zoom to fit reaches too.
+            let guide =
+                (plan.as_ref()).is_some_and(|p| flatcraft_engine::start::only_size_counts(p, job));
+            let shown = plan.or_else(|| {
                 let preset = s.goes_to(s.doc().id()).preset;
                 s.profiles.plotter_to_show(&preset).ok()
             });
@@ -3853,8 +3856,6 @@ impl FlatCraftApp {
                     .ok()
                     .map(|(m, _)| prepare::media_rect(m))
             });
-            // Beside a roll that is only a guide Zoom to fit reaches too.
-            let guide = plan.is_some_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
             // Pasted into an Auto-arrange group, the group placed them after
             // `bounds_mm` was taken: no claim about where they are.
             let tree = s.doc().document.tree();

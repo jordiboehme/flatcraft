@@ -749,6 +749,46 @@ fn prepare_shows_the_picked_mat_of_a_preset_with_a_bad_value() {
     assert_eq!(snap.mat_warning, None);
 }
 
+/// The values of a mat and its plotter leave no room on it: it is shown, and
+/// the window says why nothing can be cut.
+#[test]
+fn a_mat_without_room_is_shown_with_its_reason() {
+    use flatcraft_device::{MatField, OwnValue, PlotterZero, ValueFrom};
+    const CAMEO: &str = "silhouette-cameo-2";
+    let (_d, s, mut h, _) = rig();
+    common::held::run(&s, "job.set_plotter", serde_json::json!({ "id": CAMEO }));
+    common::held::add_machine(&s, CAMEO, "Garage", None);
+    {
+        let mut g = s.lock().unwrap();
+        let typed = |at| OwnValue {
+            at: Some(at),
+            from: ValueFrom::Typed,
+            on: String::new(),
+        };
+        let mat = g.profiles.plotter(CAMEO).unwrap().media[0].clone();
+        let value = Some(typed([0.0, 14.5]));
+        (g.profiles.set_mat_value(&mat, MatField::Zero, value)).unwrap();
+        let zero = PlotterZero {
+            own: Some(typed([304.8, 14.5])),
+            check: None,
+        };
+        let machine = g.destination(g.doc().id()).unwrap().machine.unwrap();
+        g.set_plotter_zero(&machine.id, zero).unwrap();
+    }
+    let mat = serde_json::json!({ "id": "mat-12x12" });
+    common::held::run(&s, "job.set_media", mat);
+    h.run_plan();
+    let shown = snap(&mut h);
+    assert_eq!(shown.mat.as_ref().unwrap().id, "mat-12x12");
+    assert_eq!(shown.outside_area(), 1);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    h.run_plan();
+    let why = "nothing is left to cut from left to right";
+    let there = h.query_all_by_label_contains(why).next().is_some()
+        || (common::painted_texts(&h).iter()).any(|t| t.contains(why));
+    assert!(there, "{:?}", common::painted_texts(&h));
+}
+
 #[test]
 fn a_paste_is_on_the_picked_mat_of_a_preset_with_a_bad_value() {
     let (_d, s, mut h, id) = on_an_own_mat();

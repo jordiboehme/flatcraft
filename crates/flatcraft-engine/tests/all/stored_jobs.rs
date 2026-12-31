@@ -2881,3 +2881,31 @@ fn only_a_mat_0_6_0_cannot_read_makes_a_newer_file() {
     let got = after(&d, |e| edit_json(e, "head.json", zero));
     assert_eq!(got, Err(Unusable::Damaged));
 }
+
+/// What a file of version 1 says of where the mat of the job lies is checked
+/// too: it limits the area.
+#[test]
+fn a_version_1_file_has_a_mat_that_can_be_cut_on() {
+    let d = dirs();
+    let job = small(&d);
+    write(d.config.path(), &job, &logged()).unwrap();
+    let used = job.profile.media.iter().position(|m| m.id == job.mat_id);
+    let used = used.unwrap();
+    let other = usize::from(used == 0);
+    let far =
+        json!({ "plotter_mm": [12.0, 14.5], "mat_mm": [12.0, 14.5], "reach_mm": [9000.0, 9000.0] });
+    for (key, bad) in [("free_edge_mm", json!(-1.0)), ("lies", far)] {
+        let put = |at: usize| {
+            let bad = bad.clone();
+            move |v: &mut Value| v["profile"]["media"][at][key] = bad
+        };
+        let got = after(&d, |e| edit_json(e, "job.json", put(used)));
+        assert_eq!(got, Err(Unusable::Damaged), "{key}");
+        let of_step = |v: &mut Value| v["steps"][0]["media"][key] = bad.clone();
+        let got = after(&d, |e| edit_json(e, "job.json", of_step));
+        assert_eq!(got, Err(Unusable::Damaged), "{key} of the step");
+        // Another mat is not looked at.
+        let got = after(&d, |e| edit_json(e, "job.json", put(other)));
+        assert!(got.is_ok(), "{key}");
+    }
+}

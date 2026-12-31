@@ -646,13 +646,16 @@ pub(crate) fn area_of(
 }
 
 /// The [`cutting_area`] an object has to lie in to be cut: `None` where only
-/// the size of the job counts ([`crate::start::only_size_counts`]).
+/// the size of the job counts ([`crate::start::only_size_counts`]). On a mat
+/// without room it is empty, so everything is outside.
 pub(crate) fn area_to_stay_in(s: &Session) -> Option<Rect> {
     let job = &s.doc().document.job;
     let plotter = s.plan_plotter().ok()?;
-    (!crate::start::only_size_counts(&plotter, job))
-        .then(|| cutting_area(s).ok())
-        .flatten()
+    if crate::start::only_size_counts(&plotter, job) {
+        return None;
+    }
+    let (media, _) = effective_media(&plotter, job).ok()?;
+    plotter.cutting_area_for(&media.id, job.roll_width_mm)
 }
 
 /// True when the active document's media is a roll.

@@ -267,13 +267,15 @@ fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Comma
             known.join(", ")
         )));
     };
-    let area = plotter.cutting_area_for(&media.id, s.doc().document.job.roll_width_mm);
+    // It can be picked without room too: then the answer says why.
+    let area = super::area_of(&plotter, media, s.doc().document.job.roll_width_mm);
     s.doc_mut().document.job.media_id = media.id.clone();
     Ok(json!({
         "media_id": media.id,
         "width_mm": media.width_mm,
         "height_mm": media.height_mm,
-        "cutting_area_mm": area.map(super::rect_json),
+        "cannot": area.as_ref().err().map(CommandError::to_string),
+        "cutting_area_mm": area.ok().map(super::rect_json),
     }))
 }
 
@@ -284,7 +286,7 @@ command!(
     mutates: true,
     params: IdParams,
     run: run_set_media,
-    description: "Sets the media (mat or sheet size) of the active document. The id must be one of the plotter's media (see profiles.get on the plotter). Returns {media_id, width_mm, height_mm, cutting_area_mm: {x0,y0,x1,y1}}; the origin is the 0,0 of the grid printed on the mat, y down. cutting_area_mm is the grid, minus a 5 mm safety margin while the mat is not calibrated. On a roll (kind Roll) the width is the job's roll width (see job.set_roll_width) and cutting_area_mm runs down to the machine's longest feed; document.state gives the part the design uses.",
+    description: "Sets the media (mat or sheet size) of the active document. The id must be one of the plotter's media (see profiles.get on the plotter). Returns {media_id, width_mm, height_mm, cutting_area_mm: {x0,y0,x1,y1}, cannot (null, or why nothing can be cut on this mat because its values leave no room: then cutting_area_mm is null)}; the origin is the 0,0 of the grid printed on the mat, y down. cutting_area_mm is the grid, minus a 5 mm safety margin while the mat is not calibrated. On a roll (kind Roll) the width is the job's roll width (see job.set_roll_width) and cutting_area_mm runs down to the machine's longest feed; document.state gives the part the design uses.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

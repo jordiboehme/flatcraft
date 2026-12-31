@@ -596,17 +596,16 @@ fn within(numbers: &[f64], max: f64) -> bool {
     numbers.iter().all(|n| n.abs() <= max)
 }
 
-/// Whether a file of `version` can hold the mat `m`.
+/// Whether the mat `m`, which the job is cut on, is good in a file of
+/// `version`.
 fn good_mat(m: &Media, version: u32) -> bool {
-    match version {
-        PLAIN_VERSION => m.validate().is_ok(),
-        _ => m.validate_lined_up().is_ok(),
-    }
+    let plain = version != PLAIN_VERSION || m.validate().is_ok();
+    plain && m.validate_lined_up().is_ok()
 }
 
-/// `mat_id` is the mat the job uses. From version 2 on only that one has to
-/// be a mat a job can be cut on: the values of another one may leave it no
-/// room.
+/// `mat_id` is the mat the job uses. Only that one has to be a mat a job can
+/// be cut on: the values of another one may leave it no room. In version 1
+/// the sizes of every mat have to be good, as 0.6.0 asks for.
 fn good_profile(p: &PlotterProfile, mat_id: &str, version: u32) -> bool {
     let knife = match p.knife_compensation {
         KnifeCompensation::Host {
@@ -625,11 +624,14 @@ fn good_profile(p: &PlotterProfile, mat_id: &str, version: u32) -> bool {
             p.flatten_tolerance_mm,
         ])
         && p.validate_values().is_ok()
-        && match version {
-            PLAIN_VERSION => p.media.iter().all(|m| good_mat(m, version)),
-            _ => {
-                let used = p.media.iter().find(|m| m.id == mat_id);
-                p.media.iter().all(finite_mat) && used.is_some_and(|m| good_mat(m, version))
+        && {
+            let used = p.media.iter().find(|m| m.id == mat_id);
+            let good = |m: &Media| good_mat(m, version);
+            match version {
+                PLAIN_VERSION => {
+                    p.media.iter().all(|m| m.validate().is_ok()) && used.is_none_or(good)
+                }
+                _ => p.media.iter().all(finite_mat) && used.is_some_and(good),
             }
         }
 }
@@ -651,7 +653,7 @@ impl JobFile {
     fn version(&self) -> u32 {
         let of_steps = self.steps.iter().filter_map(|s| s.media.as_ref());
         let mut mats = self.profile.media.iter().chain(of_steps);
-        if mats.all(|m| good_mat(m, PLAIN_VERSION)) {
+        if mats.all(|m| m.validate().is_ok()) {
             PLAIN_VERSION
         } else {
             FORMAT_VERSION
