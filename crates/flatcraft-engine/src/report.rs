@@ -3748,6 +3748,14 @@ pub(crate) fn crossing_in_the_cut(input: &JobInput) -> Vec<Issue> {
     all
 }
 
+/// What becomes of two objects that overlap; `pen`: they are drawn.
+fn cuts_both(pen: bool) -> &'static str {
+    match pen {
+        true => "the pen draws both, one over the other",
+        false => "the knife cuts through both",
+    }
+}
+
 /// The hint about a pair that only the cut brings together.
 const IN_PLACE_HINT: &str = "Set Mirror to Whole layout, then everything keeps its place to each other. Or move the two apart, or arrange the design again.";
 
@@ -3925,8 +3933,10 @@ fn pair_issues(
             let (code, how) = match p {
                 Pair::Overlap => (
                     Code::ObjectsOverlap,
-                    "overlap once each is flipped in its place, so the knife cuts through both"
-                        .to_string(),
+                    format!(
+                        "overlap once each is flipped in its place, so {}",
+                        cuts_both(pen)
+                    ),
                 ),
                 Pair::Close { gap } => (
                     Code::ObjectsClose,
@@ -3938,7 +3948,10 @@ fn pair_issues(
             };
             out.push(Issue {
                 code,
-                severity: Severity::Warning,
+                severity: match pen {
+                    true => Severity::Info,
+                    false => Severity::Warning,
+                },
                 hidden: false,
                 object_ids: vec![a.id.0, b.id.0],
                 paths: 0,
@@ -3962,11 +3975,7 @@ fn pair_issues(
                         "{} and {} overlap, so {}.",
                         capitalized(&seen_name(&cut, a)),
                         seen_name(&cut, b),
-                        if pen {
-                            "the pen draws both, one over the other"
-                        } else {
-                            "the knife cuts through both"
-                        }
+                        cuts_both(pen)
                     ),
                     hint: OBJECTS_OVERLAP_HINT.into(),
                     fixes: merge_fix(input, a, b)

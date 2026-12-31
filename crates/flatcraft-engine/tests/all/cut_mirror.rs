@@ -1124,6 +1124,25 @@ fn a_pair_that_comes_close_in_the_cut_is_named_with_its_gap() {
     assert_eq!(met(&checked(&mut s)), []);
 }
 
+/// A pen cuts nothing: the words and the weight are those of two drawings
+/// that overlap in the design.
+#[test]
+fn drawings_that_cross_when_each_flips_in_place_are_only_told() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "ell", ELL, 40.0, 40.0);
+    place(&mut s, "square", SQUARE, 56.0, 36.0);
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    set_mirror(&mut s, json!("each_group"));
+    let check = checked(&mut s);
+    assert_eq!(met(&check).len(), 1, "{check}");
+    let issue = &check["issues"][0];
+    assert_eq!(issue["severity"], "info", "{issue}");
+    let text = issue["message"].as_str().unwrap();
+    assert!(text.ends_with("so the pen draws both, one over the other."));
+    assert!(!issue.to_string().contains("knife"), "{issue}");
+}
+
 #[test]
 fn pieces_that_cross_only_in_the_design_give_no_warning() {
     let d = dirs();
