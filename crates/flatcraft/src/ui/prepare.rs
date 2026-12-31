@@ -28,6 +28,7 @@ use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::machine_tools::{BladeQuestion, JOB_RUNS};
 use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::reach::{self, Unreached};
 use flatcraft_engine::start::{OnRoll, Stay};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CutIntent;
@@ -2165,12 +2166,22 @@ impl Snapshot {
         media_rect(m)
     }
 
+    /// Where the mat or the roll of the job lies in its plotter, and what the
+    /// blade reaches of it; `None` when nobody measured anything.
+    pub fn unreached(&self) -> Option<Unreached> {
+        reach::of(
+            self.plotter.as_ref()?,
+            self.mat.as_ref()?,
+            self.roll.as_ref(),
+        )
+    }
+
     /// What Fit shows: the mat, or on a roll the part the design uses with
     /// the roll's band around it.
     /// What lies beside a roll that is only a guide shows too.
     pub fn view_rect(&self, m: &Media) -> kurbo::Rect {
         let media = match self.roll {
-            Some(r) => kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm),
+            Some(r) => roll_rect(&r, self.unreached().as_ref()),
             None => return self.mat_rect(m),
         };
         if !self.roll_is_guide() {
@@ -2648,8 +2659,22 @@ pub const INSET_BAND_WARNING: &str = "Too close to the edge of an uncalibrated m
 /// Its card.
 pub const INSET_BAND_CARD: &str = "Something reaches into the 5 mm strip at the edge of the printed grid. Move it 5 mm in from the grid's edge.\nThis mat is not calibrated yet, so FlatCraft keeps every cut out of that strip, which is marked on the mat. Position and size in the ribbon, or a drag, moves it.";
 
-/// The mat `m` as the canvas draws it, in app mm (0,0 the grid's 0,0).
+/// The used part of the roll `r` with all of its width: the job may use from
+/// 0 on, and the material lies where `unreached` says.
+pub(super) fn roll_rect(
+    r: &flatcraft_engine::roll::RollExtent,
+    unreached: Option<&Unreached>,
+) -> kurbo::Rect {
+    let all = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+    unreached.map_or(all, |u| all.union(u.body))
+}
+
+/// The mat `m` as the canvas draws it, in app mm (0,0 the grid's 0,0): from
+/// its corner when that was measured.
 pub fn media_rect(m: &Media) -> kurbo::Rect {
+    if let Some(u) = reach::on_mat(m) {
+        return u.body;
+    }
     kurbo::Rect::new(
         -m.grid.origin_x_mm,
         -m.grid.origin_y_mm,

@@ -289,6 +289,17 @@ pub(crate) fn plan_warnings(
     out
 }
 
+/// The note when `plan` goes past the edge of its roll ([`crate::reach`]).
+pub(crate) fn past_the_roll(
+    plan: &CutPlan,
+    plotter: &PlotterProfile,
+    media_id: &str,
+    job: &JobSettings,
+) -> Option<String> {
+    let cuts = crate::jobs::state::Bounds::of_plan(plan);
+    crate::reach::note(plotter, media_id, job.roll_width_mm, cuts)
+}
+
 /// The note when no free spot was found for the alignment cut. The blade
 /// then turns at the first shape, as in every job before 0.4.0.
 pub const NO_ROOM_TO_ALIGN: &str = "No free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit of free space beside it helps.";
@@ -2643,6 +2654,7 @@ pub(crate) fn build_planned_with(
     {
         warnings.push(offset_mismatch_warning(offset_mm, plotter.blade_offset_mm));
     }
+    warnings.extend(past_the_roll(&cut_plan, plotter, &media.id, job));
     Ok(JobResult {
         plan: cut_plan,
         job: emitted,

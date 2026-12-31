@@ -4,8 +4,10 @@ use crate::common;
 use common::RunPlan;
 
 use common::prepare::type_into;
+use common::reach::{hatched_mm, on_a_roll, plotter_at, rect_at, window as reach_window};
 use common::*;
 use egui_kittest::kittest::Queryable as _;
+use flatcraft::ui::Workspace;
 use flatcraft::ui::inspector::job;
 use flatcraft_engine::prefs::PanelUser;
 use flatcraft_engine::session::Origin;
@@ -156,4 +158,85 @@ fn fit_shows_the_used_roll() {
 fn the_mat_card_names_the_roll() {
     assert!(job::MAT_CARD.contains("roll"), "{}", job::MAT_CARD);
     assert!(!job::MAT_CARD.contains("no mat"), "{}", job::MAT_CARD);
+}
+
+// ------------------------------------------------ what the blade cannot reach
+
+/// A roll 300 mm wide on a Cameo 2 whose zero lies 14 mm in.
+fn strip_window(
+    dir: &tempfile::TempDir,
+    at_origin: bool,
+    width: f64,
+) -> (SharedSession, AppHarness) {
+    let s = session(dir);
+    let m = common::reach::cameo(&s);
+    on_a_roll(&s, 300.0, at_origin);
+    rect_at(&s, 5.0, 20.0, width, 40.0);
+    plotter_at(&s, &m, [14.0, 14.8]);
+    let h = reach_window(dir, &s);
+    (s, h)
+}
+
+#[test]
+fn a_roll_is_drawn_with_its_strip() {
+    for at_origin in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, mut h) = strip_window(&dir, at_origin, 100.0);
+        for prepare in [false, true] {
+            let (canvas, view) = if prepare {
+                app_mut(&mut h).ui.workspace = Workspace::Prepare;
+                wait_for_workers(&mut h);
+                (app(&h).ui.cut.canvas_rect, app(&h).ui.cut.view)
+            } else {
+                to_layout(&mut h);
+                wait_for_workers(&mut h);
+                (app(&h).ui.prepare.canvas_rect, app(&h).ui.prepare.view)
+            };
+            let lines = hatched_mm(&h, canvas, &view);
+            assert!(!lines.is_empty(), "{at_origin} {prepare}");
+            for l in &lines {
+                assert!(l.x0 > -14.1 && l.x1 < 0.1, "{l:?}");
+            }
+            // The typed width is in the view, from edge to edge.
+            let (left, right) = (
+                view.mm_to_screen(kurbo::Point::new(-14.0, 0.0)).x,
+                view.mm_to_screen(kurbo::Point::new(286.0, 0.0)).x,
+            );
+            assert!(canvas.left() < left && right < canvas.right());
+            // The material ends there: no fill of the sheet goes on.
+            let fills = painted(&h).into_iter().filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill.a() > 0 => Some(r.rect),
+                _ => None,
+            });
+            let sheets: Vec<_> = fills.filter(|r| (r.left() - left).abs() < 0.1).collect();
+            assert!(sheets.iter().any(|r| (r.right() - right).abs() < 0.1));
+        }
+    }
+}
+
+#[test]
+fn the_strip_of_a_roll_says_how_much_can_be_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = strip_window(&dir, true, 100.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    wait_for_workers(&mut h);
+    let view = app(&h).ui.cut.view;
+    h.hover_at(view.mm_to_screen(kurbo::Point::new(-7.0, 20.0)));
+    h.run_plan();
+    let says = "The blade cannot get here. It starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    assert!(h.query_by_label_contains(says).is_some());
+}
+
+/// In the Plan panel, and Send is as free as without it.
+#[test]
+fn prepare_names_a_cut_past_the_edge_and_sends_all_the_same() {
+    let note = "This goes 9 mm past the edge of the roll. The blade starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    for (width, says) in [(290.0, true), (270.0, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, mut h) = strip_window(&dir, true, width);
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        wait_for_workers(&mut h);
+        assert_eq!(h.query_by_label_contains(note).is_some(), says, "{width}");
+        assert!(!common::prepare::disabled(&h, "Send to Workbench Cameo"));
+    }
 }

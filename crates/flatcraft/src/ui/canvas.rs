@@ -8,6 +8,7 @@ use crate::ui::metrics;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use flatcraft_device::MediaKind;
 use flatcraft_engine::placement;
+use flatcraft_engine::reach::{self, Unreached};
 use flatcraft_engine::roll::RollExtent;
 use flatcraft_engine::start::Edge;
 use serde_json::json;
@@ -1777,10 +1778,7 @@ pub fn show(
     let painter = ui.painter_at(rect);
     let view = st.view;
     // Here the roll always goes on below: there is room to drop things.
-    let roll = snap.roll.map(|r| RollExtent {
-        edge: Edge::Top,
-        ..r
-    });
+    let roll = layout_media(snap).roll;
     let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, roll, &view, st.show_grid, t);
     // The finished lines of the handwriting being written stand in for the
     // old writing and its outline.
@@ -1812,8 +1810,9 @@ pub fn show(
         && let (Some(job), Some(area)) = (cut.job(), snap.area)
     {
         let (plan, area) = plan_in_layout(&job, &view, area);
+        let sheet = on_the_roll(&painter, &view, snap);
         cut.kept
-            .draw(ui.ctx(), &painter, &plan, &job, area, mat_rgb, t);
+            .draw(ui.ctx(), &sheet, &plan, &job, area, mat_rgb, t);
     } else if !picking
         && st.show_kept_waste
         && super::cut::kept_why(snap).is_none()
@@ -2094,7 +2093,7 @@ pub fn show(
         _ => {}
     }
     if st.show_rulers {
-        draw_rulers(&painter, rect, &view, t);
+        draw_rulers(&painter, rect, &view, snap.unreached().as_ref(), t);
     }
     if let Some(at) = st.rotate_cursor {
         rotate_cursor(ui, at, t);
@@ -2217,10 +2216,21 @@ pub(crate) fn media_of(snap: &Snapshot) -> MediaDraw {
             .mat
             .as_ref()
             .map(|m| (m.grid.width_mm, m.grid.height_mm)),
+        unreached: snap.unreached(),
         roll: snap.roll,
         guide: snap.roll_is_guide(),
         mat_rgb: mat_rgb(snap),
     }
+}
+
+/// [`media_of`] as Layout draws it: there the roll always goes on below.
+fn layout_media(snap: &Snapshot) -> MediaDraw {
+    let m = media_of(snap);
+    let roll = m.roll.map(|r| RollExtent {
+        edge: Edge::Top,
+        ..r
+    });
+    MediaDraw { roll, ..m }
 }
 
 /// What [`draw_media`] draws: a mat (its rect, the cutting area and the
@@ -2233,6 +2243,8 @@ pub(crate) struct MediaDraw {
     pub area: Option<kurbo::Rect>,
     /// The printed grid's width and height.
     pub grid: Option<(f64, f64)>,
+    /// Where the mat or the roll lies in the plotter, when that is known.
+    pub unreached: Option<Unreached>,
     /// The roll, when the media is one: drawn instead of the mat.
     pub roll: Option<RollExtent>,
     /// The roll only shows how wide the material is: the design may lie
@@ -2258,7 +2270,8 @@ pub(crate) fn draw_media(
     let mat_rgb = m.mat_rgb;
     let contrast = rgb(contrast_colour(mat_rgb));
     if let Some(r) = m.roll {
-        draw_roll(painter, rect, view, r, m.guide, mat_rgb, contrast);
+        draw_roll(painter, rect, view, r, &m, contrast);
+        draw_strips(painter, rect, view, &m, contrast);
         return (mat_rgb, contrast);
     }
     if let Some(area) = m.area {
@@ -2271,8 +2284,170 @@ pub(crate) fn draw_media(
         if show_grid && let Some((w, h)) = m.grid {
             draw_grid(painter, view, w, h, contrast);
         }
+        draw_strips(painter, rect, view, &m, contrast);
     }
     (mat_rgb, contrast)
+}
+
+// ---------------------------------------------------- what the blade misses
+
+/// A strip narrower than this on the screen, about 1 mm, gets no hatch.
+const THIN: f32 = metrics::SPACE_4;
+/// The least room a strip has on a ruler for the pointer.
+const STRIP_PICK: f32 = metrics::SPACE_8;
+
+/// The title of the card over what the blade cannot reach.
+pub const UNREACHED_TITLE: &str = "Out of reach";
+/// What the card says on a mat.
+pub const UNREACHED_MAT: &str =
+    "The blade cannot get here. The plotter starts further in than the mat.";
+
+/// What the card says on the roll `u`: how much of it can be cut.
+pub fn unreached_roll(u: &Unreached) -> String {
+    let across = u.across().unwrap_or_default();
+    format!("The blade cannot get here. It starts {across}.")
+}
+
+impl MediaDraw {
+    /// The used part of the roll `r`: its whole width where it lies in the
+    /// plotter, from the origin on when nobody knows that.
+    fn roll_sheet(&self, r: &RollExtent) -> kurbo::Rect {
+        let (x0, x1) = (self.unreached).map_or((0.0, r.width_mm), |u| (u.body.x0, u.body.x1));
+        kurbo::Rect::new(x0, 0.0, x1, r.length_mm)
+    }
+
+    /// The strips the blade cannot reach, in mat mm. Those of a roll go on
+    /// with it as far as the canvas `rect` shows it.
+    fn strips(&self, rect: Rect, view: &CanvasView) -> Vec<kurbo::Rect> {
+        let Some(u) = &self.unreached else {
+            return Vec::new();
+        };
+        let mut all = u.strips();
+        if let Some(r) = self.roll {
+            let (y0, y1) = roll_shown(&r, rect, view);
+            for s in &mut all {
+                (s.y0, s.y1) = (y0, y1);
+            }
+        }
+        all
+    }
+
+    /// Whether the pointer at `at` on the canvas `rect` is on such a strip,
+    /// or beside it on a ruler. A thin strip only has the ruler.
+    fn strip_at(&self, rect: Rect, view: &CanvasView, rulers: bool, at: Pos2) -> bool {
+        let Some(u) = &self.unreached else {
+            return false;
+        };
+        let on = |(from, to): (f32, f32), at: f32| {
+            let half = ((to - from).max(STRIP_PICK)) / 2.0;
+            (at - (from + to) / 2.0).abs() <= half
+        };
+        let inner = Rect::from_min_max(rect.min + Vec2::splat(RULER), rect.max);
+        if rulers && !inner.contains(at) {
+            let [across, down] = ruler_spans(u, view);
+            return if at.x > inner.left() {
+                across.into_iter().any(|s| on(s, at.x))
+            } else {
+                at.y > inner.top() && down.into_iter().any(|s| on(s, at.y))
+            };
+        }
+        (self.strips(rect, view).into_iter())
+            .map(|s| view.rect_to_screen(s))
+            .any(|s| !is_thin(s) && s.contains(at))
+    }
+}
+
+/// `painter` for what is kept and what is waste: beside the roll there is no
+/// material. Where the roll is only a guide the picture stays whole.
+pub(crate) fn on_the_roll(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    snap: &Snapshot,
+) -> egui::Painter {
+    match snap.unreached() {
+        Some(u) if snap.roll.is_some() && !snap.roll_is_guide() => {
+            let b = view.rect_to_screen(u.body);
+            let clip = painter.clip_rect();
+            let across = Rect::from_x_y_ranges(b.x_range(), clip.y_range());
+            painter.with_clip_rect(clip.intersect(across))
+        }
+        _ => painter.clone(),
+    }
+}
+
+fn is_thin(strip: Rect) -> bool {
+    strip.width().min(strip.height()) < THIN
+}
+
+/// From where to where the strips of `u` go on the top ruler and on the left
+/// one, on the screen.
+fn ruler_spans(u: &Unreached, view: &CanvasView) -> [Vec<(f32, f32)>; 2] {
+    let (b, r) = (view.rect_to_screen(u.body), view.rect_to_screen(u.reached));
+    let there = |spans: [(f32, f32); 2]| {
+        let some = spans.into_iter().filter(|(from, to)| to - from > 0.05);
+        some.collect()
+    };
+    [
+        there([(b.left(), r.left()), (r.right(), b.right())]),
+        there([(b.top(), r.top()), (r.bottom(), b.bottom())]),
+    ]
+}
+
+/// The hatch over what the blade cannot reach: thin lines that fall to the
+/// right. The waste has lines that rise, and closer ones.
+fn draw_strips(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &CanvasView,
+    m: &MediaDraw,
+    contrast: Color32,
+) {
+    let ink = contrast.gamma_multiply_u8(reach::HATCH_ALPHA);
+    for s in m.strips(rect, view) {
+        let s = view.rect_to_screen(s);
+        if !is_thin(s) {
+            hatch_strip(painter, s, view.mm_to_screen(kurbo::Point::ZERO), ink);
+        }
+    }
+}
+
+/// Hatches `r` on the screen, with lines counted from `from`.
+fn hatch_strip(painter: &egui::Painter, r: Rect, from: Pos2, ink: Color32) {
+    let r = r.intersect(painter.clip_rect());
+    let r = kurbo::Rect::new(
+        r.left().into(),
+        r.top().into(),
+        r.right().into(),
+        r.bottom().into(),
+    );
+    let from = kurbo::Point::new(from.x.into(), from.y.into());
+    let stroke = Stroke::new(metrics::HAIRLINE, ink);
+    for line in reach::hatch(r, from, reach::HATCH_PX) {
+        painter.line_segment(line.map(|p| pos2(p.x as f32, p.y as f32)), stroke);
+    }
+}
+
+/// The card of what the blade cannot reach, with the pointer of `resp` on
+/// such a strip of `m` or on its place on the rulers. Whether it is there.
+pub(crate) fn strip_card(
+    resp: &egui::Response,
+    rect: Rect,
+    view: &CanvasView,
+    m: &MediaDraw,
+    rulers: bool,
+) -> bool {
+    let (Some(u), Some(at)) = (&m.unreached, resp.hover_pos()) else {
+        return false;
+    };
+    if !m.strip_at(rect, view, rulers, at) {
+        return false;
+    }
+    let text = match m.roll {
+        Some(_) => unreached_roll(u),
+        None => UNREACHED_MAT.to_string(),
+    };
+    super::groups::card_at_pointer(resp, UNREACHED_TITLE, &text, None, false);
+    true
 }
 
 // ---------------------------------------------------------------- fills
@@ -2722,6 +2897,17 @@ fn fill_mesh_within(
     Some(mesh)
 }
 
+/// From where to where the roll `r` is drawn along the feed: its used length
+/// and one view more, to show that it goes on.
+fn roll_shown(r: &RollExtent, rect: Rect, view: &CanvasView) -> (f64, f64) {
+    let view_mm = f64::from(rect.height() / view.px_per_mm.max(f32::EPSILON));
+    let more = view_mm.min(r.limit.y0 + r.limit.y1 - r.length_mm).max(0.0);
+    match r.edge {
+        Edge::Top => (0.0, r.length_mm + more),
+        Edge::Bottom => (-more, r.length_mm),
+    }
+}
+
 /// A roll: no printed grid. The part the design uses in the mat colour
 /// (its uncalibrated band around it in the margin colour), a faded strip one
 /// view high to show the roll goes on, away from the edge where the cut
@@ -2732,26 +2918,27 @@ fn draw_roll(
     rect: Rect,
     view: &CanvasView,
     r: RollExtent,
-    guide: bool,
-    mat_rgb: [u8; 3],
+    m: &MediaDraw,
     contrast: Color32,
 ) {
+    let (guide, mat_rgb) = (m.guide, m.mat_rgb);
     let margin = rgb(margin_colour(mat_rgb));
-    let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+    let sheet = m.roll_sheet(&r);
     if guide {
         painter.rect_filled(view.rect_to_screen(sheet), 0.0, rgb(mat_rgb));
     } else {
         painter.rect_filled(view.rect_to_screen(sheet), 0.0, margin);
-        painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
+        // The area may go on where the material ends.
+        let used = r.used.intersect(sheet);
+        painter.rect_filled(view.rect_to_screen(used), 0.0, rgb(mat_rgb));
     }
-    let view_mm = f64::from(rect.height() / view.px_per_mm.max(f32::EPSILON));
-    let more = view_mm.min(r.limit.y0 + r.limit.y1 - r.length_mm);
-    if more > 0.0 {
-        let from = match r.edge {
-            Edge::Top => sheet.y1,
-            Edge::Bottom => -more,
+    let (y0, y1) = roll_shown(&r, rect, view);
+    if y1 - y0 > r.length_mm {
+        let (from, to) = match r.edge {
+            Edge::Top => (sheet.y1, y1),
+            Edge::Bottom => (y0, 0.0),
         };
-        let strip = kurbo::Rect::new(0.0, from, r.width_mm, from + more);
+        let strip = kurbo::Rect::new(sheet.x0, from, sheet.x1, to);
         painter.rect_filled(view.rect_to_screen(strip), 0.0, margin.gamma_multiply(0.5));
     }
     if guide {
@@ -2762,8 +2949,8 @@ fn draw_roll(
         Edge::Bottom => r.used.y0,
     };
     let pts = [
-        view.mm_to_screen(kurbo::Point::new(0.0, y)),
-        view.mm_to_screen(kurbo::Point::new(r.width_mm, y)),
+        view.mm_to_screen(kurbo::Point::new(sheet.x0, y)),
+        view.mm_to_screen(kurbo::Point::new(sheet.x1, y)),
     ];
     painter.extend(egui::Shape::dashed_line(
         &pts,
@@ -2803,9 +2990,10 @@ impl Ground {
         let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
         let [red, green, blue, _] = t.bg.to_array();
         let canvas = [red, green, blue];
-        if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
+        let sheet = media_of(snap).roll_sheet(&roll);
+        if b.x1 <= sheet.x0 || b.x0 >= sheet.x1 || b.y1 <= 0.0 {
             on(canvas, None)
-        } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
+        } else if b.x0 < sheet.x0 || b.x1 > sheet.x1 || b.y0 < 0.0 {
             on(mat_rgb, Some(canvas))
         } else {
             on(mat_rgb, None)
@@ -3899,6 +4087,16 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         return;
     }
     let Some(at) = resp.hover_pos() else { return };
+    // A ruler lies over all else.
+    let strips = |on_ruler: bool| {
+        let (rect, view) = (st.canvas_rect, &st.view);
+        let inner = Rect::from_min_max(rect.min + Vec2::splat(RULER), rect.max);
+        (st.show_rulers && !inner.contains(at)) == on_ruler
+            && strip_card(resp, rect, view, &layout_media(snap), st.show_rulers)
+    };
+    if strips(true) {
+        return;
+    }
     let hit = hit_test_memo(snap, &st.view, &st.hit_memo, at);
     // Inside an object, over a hidden shape: how to bring it back. The
     // handles of the picked shapes come first.
@@ -4032,6 +4230,8 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             {
                 let (title, card, _) = auto_group::group_texts(snap, g);
                 super::groups::card_at_pointer(resp, title, card, Some(&why), false);
+            } else {
+                strips(false);
             }
             return;
         }
@@ -4150,11 +4350,36 @@ fn on_step(v: f64, step: f64) -> bool {
     ((v / step).round() * step - v).abs() < 1e-6
 }
 
-pub(crate) fn draw_rulers(painter: &egui::Painter, rect: Rect, view: &CanvasView, t: &Tokens) {
+/// The rulers. The strips of `unreached` show on them too.
+pub(crate) fn draw_rulers(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &CanvasView,
+    unreached: Option<&Unreached>,
+    t: &Tokens,
+) {
     let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + RULER));
     let left = Rect::from_min_max(rect.min, pos2(rect.min.x + RULER, rect.max.y));
     painter.rect_filled(top, 0.0, t.panel);
     painter.rect_filled(left, 0.0, t.panel);
+    if let Some(u) = unreached {
+        let [across, down] = ruler_spans(u, view);
+        let from = view.mm_to_screen(kurbo::Point::ZERO);
+        let ink = t.text_dim.gamma_multiply_u8(reach::HATCH_ALPHA);
+        // Not in the corner, where the two rulers meet.
+        let across = across.into_iter().map(|(a, b)| {
+            Rect::from_min_max(pos2(a.max(left.right()), top.top()), pos2(b, top.bottom()))
+        });
+        let down = down.into_iter().map(|(a, b)| {
+            Rect::from_min_max(
+                pos2(left.left(), a.max(top.bottom())),
+                pos2(left.right(), b),
+            )
+        });
+        for strip in across.chain(down).filter(|s| !is_thin(*s)) {
+            hatch_strip(painter, strip, from, ink);
+        }
+    }
     let minor = step_mm(view.px_per_mm, 6.0);
     let label = step_mm(view.px_per_mm, 44.0).max(10.0);
     let font = fonts::medium(9.0);

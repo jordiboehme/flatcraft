@@ -20,6 +20,7 @@ use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
 };
 
+use crate::reach::{self, Unreached};
 use crate::session::{CommandError, Session};
 use crate::start::Start;
 
@@ -408,6 +409,7 @@ fn draw_lines(
     let (media, _) = crate::commands::effective_media(plotter, &doc.job)?;
     let limit = plotter.cutting_area_for(&media.id, doc.job.roll_width_mm);
     let start = start.filter(|_| media.is_roll());
+    let on_plotter = media;
     let media = &match (start, limit) {
         (Some(start), Some(l)) => crate::roll::moved_media(media, l.x0 + l.x1, start),
         _ => shown_media(plotter, doc, media),
@@ -424,6 +426,19 @@ fn draw_lines(
         (-media.grid.origin_x_mm, -media.grid.origin_y_mm),
         (media.width_mm, media.height_mm),
     );
+    // Where it was measured the media lies as in the app.
+    let unreached = match limit.filter(|_| media.is_roll()) {
+        Some(l) => {
+            let (width, length) = (l.x0 + l.x1, media.grid.height_mm);
+            let long = |r: Rect| Rect::new(r.x0, sheet.y0, r.x1, sheet.y1);
+            reach::on_roll(plotter, on_plotter, width, length).map(|u| Unreached {
+                body: long(u.body),
+                reached: long(u.reached),
+            })
+        }
+        None => reach::on_mat(on_plotter),
+    };
+    let sheet = unreached.map_or(sheet, |u| u.body);
     // Where only the size counts, a design may lie beside the roll.
     let frame = match &view {
         View::Canvas(cut)
@@ -436,6 +451,11 @@ fn draw_lines(
                 .fold(sheet, |all, b| all.union(b))
         }
         _ => sheet,
+    };
+    // A cut may go past the edge of a roll.
+    let frame = match &unreached {
+        Some(_) if media.is_roll() => frame.union(area),
+        _ => frame,
     };
 
     // The larger side is exactly max_px.
@@ -465,13 +485,16 @@ fn draw_lines(
         }
     }
     let [r, g, b] = mat_colour;
-    match rect_path(area) {
+    // The material ends at its edge, also where the area goes on.
+    let on_sheet = unreached.map_or(area, |_| area.intersect(sheet));
+    match rect_path(on_sheet) {
         Some(p) => pm.fill_path(&p, &paint(color(r, g, b)), FillRule::Winding, mat, None),
         None => pm.fill(color(r, g, b)),
     }
     let [lr, lg, lb] = line_colour(mat_colour);
     let mut grid_lines = PathBuilder::new();
-    let (gw, gh) = (media.grid.width_mm as f32, media.grid.height_mm as f32);
+    let gw = unreached.map_or(media.grid.width_mm, |_| media.grid.width_mm.min(sheet.x1)) as f32;
+    let gh = media.grid.height_mm as f32;
     let mut at = 0.0f32;
     while at <= gw {
         grid_lines.move_to(at, 0.0);
@@ -496,6 +519,24 @@ fn draw_lines(
             flatcraft_core::colour::GRID_ALPHA,
         ));
         pm.stroke_path(&p, &faint, &stroke, mat, None);
+    }
+    if let Some(u) = &unreached {
+        let mut lines = PathBuilder::new();
+        let gap = px(reach::HATCH_PX as f32 * thicker);
+        for strip in u.strips() {
+            for [a, b] in reach::hatch(strip, Point::ZERO, gap) {
+                lines.move_to(a.x as f32, a.y as f32);
+                lines.line_to(b.x as f32, b.y as f32);
+            }
+        }
+        if let Some(p) = lines.finish() {
+            let stroke = Stroke {
+                width: px(thicker) as f32,
+                ..Stroke::default()
+            };
+            let ink = paint(Color::from_rgba8(lr, lg, lb, reach::HATCH_ALPHA));
+            pm.stroke_path(&p, &ink, &stroke, mat, None);
+        }
     }
     if let Some(p) = rect_path(area) {
         let stroke = Stroke {

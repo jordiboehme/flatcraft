@@ -1,0 +1,197 @@
+//! What the blade cannot reach: the strips of a mat or a roll that lie
+//! outside the way of the plotter. They are only shown and named. No byte
+//! of a job and no cutting area is worked out from them.
+
+use flatcraft_device::{Media, PlotterProfile};
+use kurbo::{Point, Rect};
+
+use crate::jobs::FrozenJob;
+use crate::jobs::state::Bounds;
+use crate::roll::RollExtent;
+use crate::start::{down, tenths};
+
+/// A strip or a cut past an edge smaller than this is noise, mm.
+const NOISE_MM: f64 = 0.05;
+
+/// The hatch over a strip: the room between two lines, in points or pixels,
+/// and how strong the contrast colour of the mat is in it.
+pub const HATCH_PX: f64 = 10.0;
+pub const HATCH_ALPHA: u8 = 110;
+
+/// A mat or a roll as it lies in the plotter, in app mm: 0,0 is the printed
+/// zero of a mat, on a roll the corner Layout starts at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unreached {
+    /// The mat from edge to edge, or the used part of the roll with its
+    /// whole width.
+    pub body: Rect,
+    /// The part of `body` the blade gets to: all of it while nobody knows
+    /// where the plotter starts.
+    pub reached: Rect,
+}
+
+impl Unreached {
+    /// What is left of `body` around `reached`: above, below, left, right.
+    /// They do not overlap, and one that is only noise is left out.
+    pub fn strips(&self) -> Vec<Rect> {
+        let (b, r) = (self.body, self.reached);
+        [
+            Rect::new(b.x0, b.y0, b.x1, r.y0),
+            Rect::new(b.x0, r.y1, b.x1, b.y1),
+            Rect::new(b.x0, r.y0, r.x0, r.y1),
+            Rect::new(r.x1, r.y0, b.x1, r.y1),
+        ]
+        .into_iter()
+        .filter(|s| s.x1 - s.x0 > NOISE_MM && s.y1 - s.y0 > NOISE_MM)
+        .collect()
+    }
+
+    /// "11 mm in from the left, so 289 mm of the 300 mm can be cut": where
+    /// the blade starts on a roll. `None` without a strip at a side.
+    pub fn across(&self) -> Option<String> {
+        let (b, r) = (self.body, self.reached);
+        let (left, right) = (r.x0 - b.x0, b.x1 - r.x1);
+        let (strip, side) = if left >= right {
+            (left, "left")
+        } else {
+            (right, "right")
+        };
+        (strip > NOISE_MM).then(|| {
+            format!(
+                "{} in from the {side}, so {} of the {} can be cut",
+                tenths(strip),
+                down(r.width()),
+                tenths(b.width())
+            )
+        })
+    }
+}
+
+/// Where `media` lies in `plotter`, a preset that is lined up; `None` when
+/// nothing is known, and then it is drawn as it always was. `roll` is the
+/// roll of the job ([`crate::roll::extent`]), `None` on a mat.
+pub fn of(plotter: &PlotterProfile, media: &Media, roll: Option<&RollExtent>) -> Option<Unreached> {
+    match roll {
+        Some(r) => on_roll(plotter, media, r.width_mm, r.length_mm),
+        None => on_mat(media),
+    }
+}
+
+/// [`of`] for the mat `m`, `None` for a roll. It goes from its corner to its
+/// outline. Without a measured one it ends where the grid or the reach does:
+/// a preset knows no other size.
+pub fn on_mat(m: &Media) -> Option<Unreached> {
+    let lies = m.lies.filter(|_| !m.is_roll())?;
+    let [left, top] = lies.mat_mm?;
+    let (x, y) = (m.grid.origin_x_mm, m.grid.origin_y_mm);
+    let way = Rect::new(-x, -y, lies.reach_mm[0] - x, lies.reach_mm[1] - y);
+    let [right, bottom] = lies.outline_mm.map_or(
+        [m.grid.width_mm.max(way.x1), m.grid.height_mm.max(way.y1)],
+        |[w, h]| [w - left, h - top],
+    );
+    let body = Rect::new(-left, -top, right, bottom);
+    let reached = if lies.is_lined_up() {
+        way.intersect(body)
+    } else {
+        body
+    };
+    Some(Unreached { body, reached })
+}
+
+/// A roll `width_mm` wide, which is the whole material. It lies at the same
+/// mark as a mat, so the plotter starts as far in as on a mat, and the start
+/// of the grid of its preset comes on top. Where the plotter mirrors, it
+/// starts at the other edge, at the last mm of the width.
+pub(crate) fn on_roll(
+    plotter: &PlotterProfile,
+    media: &Media,
+    width_mm: f64,
+    length_mm: f64,
+) -> Option<Unreached> {
+    let lies = media.lies.filter(|_| media.is_roll())?;
+    let [zero, _] = lies.plotter_mm?;
+    let mirrored = plotter.axis.mirror_x;
+    let strip = if mirrored {
+        zero
+    } else {
+        zero + media.grid.origin_x_mm
+    };
+    if strip <= NOISE_MM {
+        return None;
+    }
+    // A strip wider than the roll leaves nothing to cut.
+    let lost = strip.min(width_mm);
+    Some(if mirrored {
+        let end = width_mm + strip;
+        Unreached {
+            body: Rect::new(strip, 0.0, end, length_mm),
+            reached: Rect::new(strip, 0.0, end - lost, length_mm),
+        }
+    } else {
+        let end = width_mm - strip;
+        Unreached {
+            body: Rect::new(-strip, 0.0, end, length_mm),
+            reached: Rect::new(lost - strip, 0.0, end, length_mm),
+        }
+    })
+}
+
+/// The lines that fall to the right, `gap` apart across, in `r`: the hatch
+/// of what cannot be reached, for the canvas and the pictures. They are
+/// counted from `from`, so the strips of one mat fit together.
+pub fn hatch(r: Rect, from: Point, gap: f64) -> Vec<[Point; 2]> {
+    if r.width() <= 0.0 || r.height() <= 0.0 || gap <= 0.0 {
+        return Vec::new();
+    }
+    // Each line has one x - y.
+    let zero = from.x - from.y;
+    let first = ((r.x0 - r.y1 - zero) / gap).ceil() as i64;
+    let last = ((r.x1 - r.y0 - zero) / gap).floor() as i64;
+    (first..=last)
+        .map(|i| zero + i as f64 * gap)
+        .map(|k| {
+            let (a, b) = (r.x0.max(r.y0 + k), r.x1.min(r.y1 + k));
+            [Point::new(a, a - k), Point::new(b, b - k)]
+        })
+        .filter(|[a, b]| b.x > a.x)
+        .collect()
+}
+
+/// What there is to say of `cuts`, the box of what is cut of a job, on the
+/// roll `lies`: that it goes past the edge of the material. `cuts` is taken
+/// where the job really lies, after it moved to the origin. Not for a mat:
+/// there the cutting area ends before the reach does.
+pub fn beside(cuts: Rect, lies: &Unreached) -> Option<String> {
+    let blade = lies.across()?;
+    let over = (lies.body.x0 - cuts.x0).max(cuts.x1 - lies.body.x1);
+    // Never less than it is.
+    let up = ((over * 10.0 - 1e-6).ceil() / 10.0).max(0.0);
+    (over > NOISE_MM).then(|| {
+        format!(
+            "This goes {} past the edge of the roll. The blade starts {blade}.",
+            tenths(up)
+        )
+    })
+}
+
+/// [`beside`] for a job that cuts `cuts` on the medium `media_id` of
+/// `plotter`, with the roll width of the job; `None` on a mat.
+pub(crate) fn note(
+    plotter: &PlotterProfile,
+    media_id: &str,
+    roll_width_mm: Option<f64>,
+    cuts: Option<Bounds>,
+) -> Option<String> {
+    let cuts = cuts?;
+    let media = plotter.media.iter().find(|m| m.id == media_id)?;
+    let area = plotter.cutting_area_for(media_id, roll_width_mm)?;
+    let lies = on_roll(plotter, media, area.x0 + area.x1, cuts.y1)?;
+    beside(Rect::new(cuts.x0, cuts.y0, cuts.x1, cuts.y1), &lies)
+}
+
+/// [`note`] for all that `job` cuts, on the preset its bytes were made for.
+pub(crate) fn note_of(job: &FrozenJob) -> Option<String> {
+    let cuts = job.steps.iter().filter_map(|s| s.bounds);
+    let cuts = cuts.reduce(Bounds::union);
+    note(job.made_for(), &job.mat_id, job.roll_width_mm, cuts)
+}

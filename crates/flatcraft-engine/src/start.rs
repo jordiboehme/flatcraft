@@ -317,13 +317,13 @@ impl TooLarge {
 }
 
 /// `mm` with one decimal, without a trailing zero.
-fn tenths(mm: f64) -> String {
+pub(crate) fn tenths(mm: f64) -> String {
     let text = format!("{mm:.1}");
     format!("{} mm", text.strip_suffix(".0").unwrap_or(&text))
 }
 
 /// [`tenths`], rounded down: a size that is said to fit does.
-fn down(mm: f64) -> String {
+pub(crate) fn down(mm: f64) -> String {
     tenths((mm * 10.0 + 1e-6).floor() / 10.0)
 }
 

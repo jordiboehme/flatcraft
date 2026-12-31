@@ -589,6 +589,12 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));
     }
+    warnings.extend(job::past_the_roll(
+        &merged,
+        plotter,
+        &media.id,
+        &job_input.job,
+    ));
     warnings.extend((input.missing.iter()).map(|why| crate::earlier::around::not_known(why)));
     Ok(Series {
         job: JobResult {

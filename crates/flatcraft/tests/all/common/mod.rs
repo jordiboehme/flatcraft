@@ -8,6 +8,7 @@ pub mod last_good;
 pub mod materials;
 pub mod prepare;
 pub mod preset_page;
+pub mod reach;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

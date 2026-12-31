@@ -661,10 +661,12 @@ pub fn build(
         flatcraft_device::Protocol::Export { .. }
     );
     // The start check names every hidden step and every step left out;
-    // a later check its own step when it is hidden.
+    // a later check its own step when it is hidden. A cut past the edge of the
+    // roll comes first, once for the whole job.
     let tools: Vec<String> = if i == 0 {
-        (0..job.steps.len())
-            .flat_map(|i| tool_lines(job, i, true))
+        crate::reach::note_of(job)
+            .into_iter()
+            .chain((0..job.steps.len()).flat_map(|i| tool_lines(job, i, true)))
             .collect()
     } else {
         tool_lines(job, i, false)

@@ -4435,6 +4435,10 @@ fn cut_canvas(
         area,
         view: roll_view,
     } = HeldRoll::of(snap, &view, st.start_drag.as_ref());
+    if st.start_drag.is_none() {
+        let media = canvas::media_of(snap);
+        canvas::strip_card(&resp, rect, &view, &media, true);
+    }
     let (mat_rgb, contrast) =
         canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);
     // What is on the sheet already, under everything else.
@@ -4445,13 +4449,15 @@ fn cut_canvas(
     // nothing out: a hatched mat would say that all of it is waste.
     let kept = (st.show.kept || sim_view) && !draws(snap);
     if let (Some(job), Some(area), true) = (st.job(), snap.area, kept) {
+        let sheet = canvas::on_the_roll(&painter, &view, snap);
         // Where the held band cuts the roll off, the picture ends too.
         let sheet = match (&st.start_drag, roll) {
             (Some(_), Some(r)) => {
                 let all = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
-                painter.with_clip_rect(rect.intersect(roll_view.rect_to_screen(all)))
+                let clip = sheet.clip_rect();
+                sheet.with_clip_rect(clip.intersect(roll_view.rect_to_screen(all)))
             }
-            _ => painter.clone(),
+            _ => sheet,
         };
         st.kept
             .draw(ui.ctx(), &sheet, &view, &job, area, mat_rgb, t);
@@ -4589,7 +4595,8 @@ fn cut_canvas(
     if let Some(band) = &band {
         draw_start_words(ui, &painter, band, (snap, st.start_drag.as_ref()), t);
     }
-    canvas::draw_rulers(&painter, rect, &view, t);
+    let unreached = snap.unreached();
+    canvas::draw_rulers(&painter, rect, &view, unreached.as_ref(), t);
 }
 
 /// The simulation view on the canvas: the simulation of the current state

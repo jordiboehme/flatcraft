@@ -118,6 +118,7 @@ mod pdf_pages;
 mod pen_dots;
 mod projections;
 mod quality_golden;
+mod reach;
 mod recall;
 mod recent_workspace;
 mod recovery;

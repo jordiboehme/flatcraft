@@ -68,6 +68,7 @@ pub mod placement;
 pub mod prefs;
 pub mod preview;
 pub mod projection;
+pub mod reach;
 pub mod recall;
 mod recent;
 pub mod recovery;

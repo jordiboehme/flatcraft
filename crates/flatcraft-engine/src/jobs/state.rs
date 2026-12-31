@@ -193,7 +193,8 @@ pub struct Check {
     /// job lies to the earlier cuts on its sheets.
     pub info: Vec<String>,
     /// How many lines of `info`, from the first on, the window makes easy to
-    /// notice: that the job lies on an earlier cut, and what is about the tool
+    /// notice: that the job lies on an earlier cut or goes past the edge of
+    /// the roll ([`crate::reach`]), and what is about the tool
     /// of a step (values set for another blade, another tool than the
     /// project's).
     #[serde(skip)]

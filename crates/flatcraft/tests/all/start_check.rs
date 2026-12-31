@@ -7,6 +7,7 @@
 use crate::common;
 use common::RunPlan;
 use common::jobs::{Clock, harness_with_clock, past_quiet, press, step_until, test_machine};
+use common::reach::{on_a_roll, plotter_at, rect_at};
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -3681,4 +3682,34 @@ fn an_hpgl_check_asks_for_no_blade_cap() {
     assert!(row(&h));
     beside(&h, "Blade", "45° blade");
     assert!(h.query_by_label(start_check::BLADE_SUB).is_none());
+}
+
+/// The card names a cut past the edge of the roll. It asks for nothing more:
+/// the same ticks and the same button as without it.
+#[test]
+fn the_check_names_a_cut_past_the_edge_of_the_roll() {
+    let note = "This goes 9 mm past the edge of the roll. The blade starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    let mut asked = Vec::new();
+    for with in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let m = common::reach::cameo(&s);
+        on_a_roll(&s, 300.0, true);
+        rect_at(&s, 5.0, 20.0, 290.0, 40.0);
+        if with {
+            plotter_at(&s, &m, [14.0, 14.8]);
+        }
+        let (mut h, clock) = harness_with_clock(&dir, s.clone());
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Send to Workbench Cameo")
+            .click();
+        h.run_plan();
+        to_jobs(&mut h);
+        past_quiet(&mut h, &clock);
+        assert_eq!(h.query_by_label(note).is_some(), with);
+        let boxes = h.query_all_by_role(Role::CheckBox).count();
+        asked.push((boxes, first_check(&h).hand_actions));
+    }
+    assert_eq!(asked[0], asked[1]);
 }

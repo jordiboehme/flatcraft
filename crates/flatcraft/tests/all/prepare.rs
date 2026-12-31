@@ -13,13 +13,18 @@ use common::{
 use egui::accesskit::Role;
 use egui::{Color32, Event, Modifiers, Shape, Vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::Workspace;
 use flatcraft::ui::canvas::CanvasView;
 use flatcraft_core::document::ObjectId;
+use flatcraft_device::MatField;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
 use common::prepare::*;
+use common::reach::{
+    MAT_AT, hatched, hatched_mm, mat_at, on_a_roll, plotter_at, rect_at, window as reach_window,
+};
 #[test]
 fn canvas_view_roundtrip() {
     let view = CanvasView {
@@ -1442,4 +1447,228 @@ fn no_source_check_during_a_drag() {
     h.drop_at(from + Vec2::new(30.0, 0.0));
     wait_for_workers(&mut h);
     assert_eq!(app(&h).ui.prepare.sources.missing, [id]);
+}
+
+// ------------------------------------------------ what the blade cannot reach
+
+/// A square on the mat of a Cameo 2.
+fn on_the_mat(dir: &tempfile::TempDir) -> (SharedSession, flatcraft_engine::machines::MachineId) {
+    let s = session(dir);
+    let m = common::reach::cameo(&s);
+    rect_at(&s, 40.0, 50.0, 60.0, 60.0);
+    (s, m)
+}
+
+fn cut_view(h: &mut AppHarness) -> (egui::Rect, CanvasView) {
+    app_mut(h).ui.workspace = Workspace::Prepare;
+    wait_for_workers(h);
+    (app(h).ui.cut.canvas_rect, app(h).ui.cut.view)
+}
+
+/// The two filled rectangles of the mat: from its corner, and its area.
+fn filled(h: &AppHarness, r: egui::Rect) -> bool {
+    painted(h).iter().any(|s| match s {
+        Shape::Rect(p) => {
+            p.fill != Color32::TRANSPARENT
+                && (p.rect.min - r.min).length() < 0.01
+                && (p.rect.max - r.max).length() < 0.01
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn a_mat_shows_what_the_blade_cannot_reach_on_all_four_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, m) = on_the_mat(&dir);
+    mat_at(&s, MatField::Zero, MAT_AT);
+    mat_at(&s, MatField::Outline, [330.0, 360.0]);
+    for (at, reached) in [
+        ([14.0, 14.8], kurbo::Rect::new(2.0, 0.3, 306.8, 330.5)),
+        ([11.4, 14.0], kurbo::Rect::new(-0.6, -0.5, 304.2, 329.7)),
+    ] {
+        plotter_at(&s, &m, at);
+        let mut h = reach_window(&dir, &s);
+        let body = kurbo::Rect::new(-12.0, -14.5, 318.0, 345.5);
+        to_layout(&mut h);
+        wait_for_workers(&mut h);
+        let layout = (app(&h).ui.prepare.canvas_rect, app(&h).ui.prepare.view);
+        for prepare in [false, true] {
+            let (canvas, view) = if prepare { cut_view(&mut h) } else { layout };
+            // The whole mat is in the view.
+            assert!(canvas.contains_rect(view.rect_to_screen(body)));
+            assert!(filled(&h, view.rect_to_screen(body)), "{prepare} {at:?}");
+            let lines = hatched_mm(&h, canvas, &view);
+            let on = |f: &dyn Fn(kurbo::Point) -> bool| lines.iter().any(|l| f(l.center()));
+            assert!(on(&|p| p.x < reached.x0), "left {at:?}");
+            assert!(on(&|p| p.y < reached.y0), "top {at:?}");
+            assert!(on(&|p| p.x > reached.x1), "right {at:?}");
+            assert!(on(&|p| p.y > reached.y1), "bottom {at:?}");
+            let slack = 0.1;
+            for l in &lines {
+                assert!(l.x0 > body.x0 - slack && l.x1 < body.x1 + slack, "{l:?}");
+                let inside = l.intersect(reached.inset(-slack));
+                assert!(inside.width() <= 0.0 || inside.height() <= 0.0, "{l:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_rulers_show_the_same_strips() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, m) = on_the_mat(&dir);
+    mat_at(&s, MatField::Zero, MAT_AT);
+    plotter_at(&s, &m, [14.0, 14.8]);
+    let mut h = reach_window(&dir, &s);
+    let (canvas, view) = cut_view(&mut h);
+    let ruler = flatcraft::ui::canvas::RULER;
+    let lines = hatched(&h);
+    let top: Vec<_> = (lines.iter())
+        .filter(|l| l.iter().all(|p| p.y <= canvas.top() + ruler + 0.01))
+        .collect();
+    let left: Vec<_> = (lines.iter())
+        .filter(|l| l.iter().all(|p| p.x <= canvas.left() + ruler + 0.01))
+        .collect();
+    assert!(!top.is_empty() && !left.is_empty());
+    let (x0, x1) = (-12.0, 2.0);
+    let (y0, y1) = (-14.5, 0.3);
+    for p in top.into_iter().flatten() {
+        let x = view.screen_to_mm(*p).x;
+        assert!((x0 - 0.1..=x1 + 0.1).contains(&x), "{x}");
+    }
+    for p in left.into_iter().flatten() {
+        let y = view.screen_to_mm(*p).y;
+        assert!((y0 - 0.1..=y1 + 0.1).contains(&y), "{y}");
+    }
+}
+
+/// The card, on the mat and on the rulers, and none beside the strip.
+#[test]
+fn the_strip_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, m) = on_the_mat(&dir);
+    mat_at(&s, MatField::Zero, MAT_AT);
+    plotter_at(&s, &m, [14.0, 14.8]);
+    let why = "The blade cannot get here. The plotter starts further in than the mat.";
+    let mut h = reach_window(&dir, &s);
+    for prepare in [false, true] {
+        let (canvas, view) = if prepare {
+            cut_view(&mut h)
+        } else {
+            to_layout(&mut h);
+            wait_for_workers(&mut h);
+            (app(&h).ui.prepare.canvas_rect, app(&h).ui.prepare.view)
+        };
+        let at = |x, y| view.mm_to_screen(kurbo::Point::new(x, y));
+        let on_ruler = canvas.top() + flatcraft::ui::canvas::RULER / 2.0;
+        for (p, says) in [
+            (at(-6.0, 100.0), true),
+            (at(100.0, -6.0), true),
+            (egui::pos2(at(-6.0, 0.0).x, on_ruler), true),
+            (at(200.0, 200.0), false),
+            (egui::pos2(at(100.0, 0.0).x, on_ruler), false),
+        ] {
+            h.hover_at(p);
+            h.run_plan();
+            let shown = h.query_by_label_contains(why).is_some();
+            assert_eq!(
+                shown,
+                says,
+                "prepare {prepare} at {:?}",
+                view.screen_to_mm(p)
+            );
+        }
+    }
+}
+
+/// Under about 1 mm on the screen a hatch is only noise. The ruler still
+/// says it.
+#[test]
+fn a_thin_strip_draws_no_noise_and_keeps_its_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, m) = on_the_mat(&dir);
+    mat_at(&s, MatField::Zero, [0.0, 0.0]);
+    mat_at(&s, MatField::Outline, [304.8, 330.2]);
+    plotter_at(&s, &m, [0.6, 0.0]);
+    let mut h = reach_window(&dir, &s);
+    let (canvas, view) = cut_view(&mut h);
+    let x = view.mm_to_screen(kurbo::Point::new(0.3, 0.0)).x;
+    assert!(hatched(&h).is_empty());
+    let on_ruler = canvas.top() + flatcraft::ui::canvas::RULER / 2.0;
+    h.hover_at(egui::pos2(x + 1.0, on_ruler));
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains("The blade cannot get here.")
+            .is_some()
+    );
+    // Closer, it is drawn.
+    app_mut(&mut h).ui.cut.view.px_per_mm = 40.0;
+    app_mut(&mut h).ui.cut.view.offset = canvas.center().to_vec2();
+    h.run_plan();
+    assert!(!hatched(&h).is_empty());
+}
+
+#[test]
+fn without_a_value_the_picture_is_as_before() {
+    for roll in [false, true] {
+        for at_origin in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, _) = on_the_mat(&dir);
+            // What 0.6.0 drew: the mat of the preset, the typed width.
+            let mut body = kurbo::Rect::new(0.0, 0.0, 304.8, 330.2);
+            if roll {
+                on_a_roll(&s, 300.0, at_origin);
+                body = kurbo::Rect::new(0.0, 0.0, 300.0, 0.0);
+            }
+            let mut h = reach_window(&dir, &s);
+            to_layout(&mut h);
+            wait_for_workers(&mut h);
+            let layout = (app(&h).ui.prepare.canvas_rect, app(&h).ui.prepare.view);
+            for prepare in [false, true] {
+                let (_, view) = if prepare { cut_view(&mut h) } else { layout };
+                let ctx = h.ctx.clone();
+                let snap = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, prepare);
+                assert_eq!(snap.unreached(), None);
+                if let Some(r) = snap.roll {
+                    body.y1 = r.length_mm;
+                }
+                assert!(hatched(&h).is_empty());
+                assert!(filled(&h, view.rect_to_screen(body)), "{roll} {prepare}");
+            }
+        }
+    }
+}
+
+/// The mat and the hatch of Prepare and of the job in Jobs are the same, on a
+/// mat and on a roll.
+#[test]
+fn prepare_and_the_jobs_preview_show_the_same() {
+    use flatcraft::ui::jobs::preview;
+    for roll in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, m) = on_the_mat(&dir);
+        mat_at(&s, MatField::Zero, MAT_AT);
+        if roll {
+            on_a_roll(&s, 300.0, true);
+        }
+        plotter_at(&s, &m, [14.0, 14.8]);
+        let mut h = reach_window(&dir, &s);
+        cut_view(&mut h);
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        let g = s.lock().unwrap();
+        let machine = g.machines.get(&m).unwrap().clone();
+        let job = flatcraft_engine::jobs::freeze(&g, g.doc().id(), &machine, None, None).unwrap();
+        drop(g);
+        let there = snap.unreached().unwrap();
+        assert_eq!(preview::unreached(&job), Some(there), "roll {roll}");
+        assert!(!there.strips().is_empty());
+        let mat = snap.mat.as_ref().unwrap();
+        assert_eq!(preview::media_rect(&job), Some(snap.view_rect(mat)));
+        // And the window of Jobs draws it.
+        common::held::send(&s, &m);
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        common::held::step_until(&mut h, "the hatch in Jobs", |h| !hatched(h).is_empty());
+    }
 }

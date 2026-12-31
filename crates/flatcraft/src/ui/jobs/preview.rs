@@ -31,6 +31,7 @@ use flatcraft_engine::jobs::state::StepShape;
 use flatcraft_engine::jobs::stored::Unusable;
 use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
 use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
+use flatcraft_engine::reach::{self, Unreached};
 use flatcraft_engine::roll::{self, RollExtent};
 use flatcraft_engine::start::{Edge, Start};
 use flatcraft_path::ToolpathKind;
@@ -289,11 +290,13 @@ fn media(lying: &Lying<'_>) -> Option<(MediaDraw, kurbo::Rect)> {
     let m = lying.mat()?;
     if m.is_roll() {
         let r = roll_extent(lying, m)?;
-        let fit = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+        let unreached = reach::of(lying.profile, m, Some(&r));
+        let fit = crate::ui::prepare::roll_rect(&r, unreached.as_ref());
         let draw = MediaDraw {
             mat_rect: fit,
             area: Some(r.used),
             grid: None,
+            unreached,
             roll: Some(r),
             guide: false,
             mat_rgb: [0; 3],
@@ -312,6 +315,7 @@ pub(super) fn mat_media(profile: &PlotterProfile, m: &flatcraft_device::Media) -
         mat_rect,
         area: Some(area.unwrap_or(mat_rect)),
         grid: Some((m.grid.width_mm, m.grid.height_mm)),
+        unreached: reach::on_mat(m),
         roll: None,
         guide: false,
         mat_rgb: [0; 3],
@@ -323,6 +327,12 @@ pub(super) fn mat_media(profile: &PlotterProfile, m: &flatcraft_device::Media) -
 /// when the profile no longer knows the mat.
 pub fn media_rect(frozen: &FrozenJob) -> Option<kurbo::Rect> {
     media(&Lying::of(frozen)).map(|(_, r)| r)
+}
+
+/// Where the mat or the roll of `frozen` lies in the plotter of then, and
+/// what the blade reached of it.
+pub fn unreached(frozen: &FrozenJob) -> Option<Unreached> {
+    media(&Lying::of(frozen))?.0.unreached
 }
 
 /// Why the preview shows the picture of `frozen` (step `only`, or the
@@ -725,7 +735,7 @@ enum Shown<'a> {
     },
     /// The mat with the earlier cuts that leave no room.
     Taken {
-        media: MediaDraw,
+        media: Box<MediaDraw>,
         mat: &'a flatcraft_device::Media,
         label: String,
     },
@@ -802,7 +812,7 @@ fn shown_of_sheet<'a>(v: &SheetView<'a>) -> Shown<'a> {
     };
     if let Some((place, mat)) = v.mat {
         return Shown::Taken {
-            media: place.media,
+            media: Box::new(place.media),
             mat,
             label: format!("{} · {}", place.machine, place.mat),
         };
@@ -949,7 +959,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     ui.multiply_opacity(ui.visuals().disabled_alpha());
                 }
                 let mat_rgb = mat_rgb.unwrap_or([0xFF; 3]);
-                let place = (ui.max_rect(), (media, media.mat_rect), None);
+                let place = (ui.max_rect(), (*media, media.mat_rect), None);
                 let stage = Stage::set(ui, st, viewed.as_ref(), place, mat_rgb, &t);
                 stage.earlier(st, earlier);
                 stage.finish(ui, st, viewed.as_ref(), &label, &t);
@@ -1165,8 +1175,9 @@ impl Stage {
             Some((FitTo::Mat, fit, canvas::fit_rect(rect))),
             bounds.map(|b| (FitTo::Job, b, job_room(rect))),
         ];
-        navigate(ui, st, picked, rect, fits);
+        let resp = navigate(ui, st, picked, rect, fits);
         let view = st.view;
+        canvas::strip_card(&resp, rect, &view, &media, true);
         let painter = ui.painter_at(rect);
         let (mat_rgb, contrast) = canvas::draw_media(&painter, rect, &view, media, true, t);
         Self {
@@ -1236,7 +1247,7 @@ impl Stage {
             painter.rect_filled(on, t.radius, t.panel);
         }
         painter.galley(at, galley, t.text_dim);
-        canvas::draw_rulers(&painter, rect, &view, t);
+        canvas::draw_rulers(&painter, rect, &view, m.unreached.as_ref(), t);
         readable(ui, texts);
         let why = bounds.is_none().then_some(CUTS_NOTHING);
         zoom_buttons(ui, st, picked, rect, fits, (ZOOM_TO_FIT_CARD, why));
@@ -1258,7 +1269,13 @@ type Fits = [Option<(FitTo, kurbo::Rect, Rect)>; 2];
 /// Pans and zooms the view in `rect` like the Prepare canvas. A new pick
 /// shows the whole mat or picture; the view follows its room as long as
 /// the person has not moved it.
-fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Viewed>, rect: Rect, fits: Fits) {
+fn navigate(
+    ui: &Ui,
+    st: &mut PreviewState,
+    picked: Option<&Viewed>,
+    rect: Rect,
+    fits: Fits,
+) -> egui::Response {
     let was = st.fitted_to(picked);
     // What it shows, else the whole (a new pick, or its plan just came).
     let now = was.and_then(|(to, moved)| {
@@ -1297,6 +1314,7 @@ fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Viewed>, rect: Rect,
             ui.ctx().request_repaint();
         }
     }
+    resp
 }
 
 /// The two buttons in the top right corner of the preview `rect`: Zoom to
