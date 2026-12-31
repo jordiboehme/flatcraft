@@ -138,7 +138,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 *The Graph: speed across, force up, every mark a real cut. The map of where each material cuts.*
 
-!["How did it go?" over Prepare in the Light theme, after a job of permanent adhesive vinyl and a force ladder of copy paper. For the vinyl it asks "Did it cut through the material?" (Yes, all the way) and "Is the backing sheet cut or marked?" (No, or a faint line), and says This counts as: Worked. Below it the force ladder's grid, one row per force from 7 to 13, with the columns "Not through", "Through, backing fine", "Backing cut" and "Skip". Cancel and Save at the bottom.](docs/images/rating.png)
+!["How did it go?" over Prepare in the Light theme, after a job of permanent adhesive vinyl and a force ladder of copy paper. For the vinyl it asks "Did it cut through the material?" (Yes, all the way) and "Is the backing sheet cut or marked?" (No, or a faint line), and says This counts as: Worked. Below it the force ladder's grid, one row per force from 9 to 21, with the columns "Not through", "Through, backing fine", "Backing cut" and "Skip". Cancel and Save at the bottom.](docs/images/rating.png)
 
 *How did it go? Two questions per step and a grid for the force ladder. A cut that worked becomes your setting.*
 
