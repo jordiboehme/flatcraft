@@ -13,9 +13,9 @@
 # id = "<maker>-<size>"                 never starts with "own-"
 # maker = "<maker>"
 # name = "<name as the lists show it>"
-# size_in = [<width>, <height>]         whole inches, as the maker sells it
+# size_in = [<width>, <height>]         inches, as the maker sells it: [4.5, 12]
 # zero = { at = [<x>, <y>], measured = { by = "<who>", on = "<YYYY-MM-DD>", times = <n> } }
 # grid = ..., glue = ..., outline = ...  in the same form, each optional
 #
-# [plotter.<preset id>]
+# [plotter.<preset id>]                 a plotter model FlatCraft drives over USB
 # zero = { at = [<x>, <y>], measured = { ... } }

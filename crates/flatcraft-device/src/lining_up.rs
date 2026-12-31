@@ -17,7 +17,8 @@ use crate::profile::{MAX_SIZE_MM, Media, MediaKind};
 pub const MATS_FILE: &str = "mats.toml";
 
 /// The id prefix of a mat of the catalogue in a plotter's list of mats:
-/// `mat:<mat type id>`. No preset ever holds such a mat.
+/// `mat:<mat type id>`. No preset ever gets such a mat from the catalogue; one
+/// that a person wrote into a preset file by hand is a mat of that preset.
 pub const CATALOGUE_PREFIX: &str = "mat:";
 
 /// Ids of the person's own mats start with this, those of shipped mats
@@ -33,13 +34,16 @@ const MM_PER_IN: f64 = 25.4;
 /// plotter may cut a little less than the whole mat.
 const MIN_GRID_SHARE: f64 = 0.95;
 const SIZE_SLACK_MM: f64 = 1.0;
+/// Mats come in whole and half inches.
+const SIZE_STEP_IN: f64 = 0.5;
 /// Sizes of one maker whose zeros lie this close together share one.
 const MAKER_SPREAD_MM: f64 = 0.5;
 /// For sums of typed numbers.
 const EPS_MM: f64 = 1e-6;
 
-/// The type id behind the mat id `media_id` of a plotter's list; `None` for
-/// a mat of the preset itself.
+/// The type id the mat id `media_id` of a plotter's list names; `None` for
+/// the plain id of a mat of a preset. Whether there is such a type is in
+/// [`mat_types`](crate::ProfileStore::mat_types).
 pub fn catalogue_id(media_id: &str) -> Option<&str> {
     media_id.strip_prefix(CATALOGUE_PREFIX)
 }
@@ -81,8 +85,8 @@ pub struct MatType {
     pub maker: String,
     /// The whole name, as lists show it.
     pub name: String,
-    /// Width and height in inches, as sold.
-    pub size_in: [u32; 2],
+    /// Width and height in inches, as sold, such as 4.5 x 12.
+    pub size_in: [f64; 2],
     pub zero_mm: Option<[f64; 2]>,
     pub grid_mm: Option<[f64; 2]>,
     pub glue_mm: Option<[f64; 2]>,
@@ -100,6 +104,12 @@ impl MatType {
         self.id.starts_with(OWN_PREFIX)
     }
 
+    /// The size as people read it: "4.5 x 12".
+    pub fn size_text(&self) -> String {
+        let [w, h] = self.size_in;
+        format!("{w} x {h}")
+    }
+
     pub fn measured(&self, field: MatField) -> Option<[f64; 2]> {
         match field {
             MatField::Zero => self.zero_mm,
@@ -110,20 +120,27 @@ impl MatType {
     }
 
     fn nominal_mm(&self) -> [f64; 2] {
-        self.size_in.map(|n| f64::from(n) * MM_PER_IN)
+        self.size_in.map(|n| n * MM_PER_IN)
     }
 
     /// True when `m` is a mat of this size: its grid is 95 to 100 percent
-    /// of the nominal width and height, and the mat at least as large.
+    /// of the nominal width and height, and the mat at least as large. A
+    /// grid of just another whole or half inch is a mat of that size.
     fn fits(&self, m: &Media) -> bool {
-        let grid = [m.grid.width_mm, m.grid.height_mm];
-        let mat = [m.width_mm, m.height_mm];
+        let slack = SIZE_SLACK_MM + EPS_MM;
+        let side = |n: f64, grid: f64, mat: f64| {
+            let step = SIZE_STEP_IN * MM_PER_IN;
+            let named = (grid / step).round() * step;
+            let other_size = (grid - named).abs() <= slack && (n - named).abs() > slack;
+            grid >= n * MIN_GRID_SHARE - slack
+                && grid <= n + slack
+                && mat >= n - slack
+                && !other_size
+        };
+        let [w, h] = self.nominal_mm();
         m.kind == MediaKind::Mat
-            && self.nominal_mm().iter().enumerate().all(|(i, n)| {
-                grid[i] >= n * MIN_GRID_SHARE - SIZE_SLACK_MM
-                    && grid[i] <= n + SIZE_SLACK_MM
-                    && mat[i] >= n - SIZE_SLACK_MM
-            })
+            && side(w, m.grid.width_mm, m.width_mm)
+            && side(h, m.grid.height_mm, m.height_mm)
     }
 }
 
@@ -181,7 +198,7 @@ struct ShippedMat {
     id: String,
     maker: String,
     name: String,
-    size_in: [u32; 2],
+    size_in: [f64; 2],
     zero: Option<ShippedValue>,
     grid: Option<ShippedValue>,
     glue: Option<ShippedValue>,
@@ -234,13 +251,15 @@ impl ShippedValue {
     }
 }
 
-/// `YYYY-MM-DD`, by its form.
+/// True for `YYYY-MM-DD` with a month and a day that can be.
 fn is_day(s: &str) -> bool {
-    s.len() == 10
+    let form = s.len() == 10
         && s.bytes().enumerate().all(|(i, b)| match i {
             4 | 7 => b == b'-',
             _ => b.is_ascii_digit(),
-        })
+        });
+    let within = |part: &str, max: u32| part.parse().is_ok_and(|n: u32| (1..=max).contains(&n));
+    form && within(&s[5..7], 12) && within(&s[8..], 31)
 }
 
 impl ShippedMat {
@@ -278,25 +297,41 @@ pub fn shipped_problems(text: &str) -> Vec<String> {
         Err(e) => return vec![e.to_string()],
     };
     let mut out = Vec::new();
+    let all = LiningUp {
+        shipped: shipped.clone(),
+        ..LiningUp::default()
+    };
     for (i, m) in shipped.mat.iter().enumerate() {
         let mut say = |what: String| out.push(format!("mat '{}': {what}", m.id));
         if m.id != slug(&m.id) || m.id.is_empty() || m.id.starts_with(OWN_PREFIX) {
             say(format!(
-                "the id needs small letters, digits and single hyphens, and no '{OWN_PREFIX}'"
+                "the id needs small letters, digits and single hyphens (a dot only in a number), and no '{OWN_PREFIX}'"
             ));
         }
         for other in &shipped.mat[..i] {
             if other.id == m.id || same_name(&other.name, &m.name) {
                 say(format!("has the id or the name of '{}'", other.id));
             }
+            if other.maker != m.maker && squeezed(&other.maker) == squeezed(&m.maker) {
+                say(format!(
+                    "'{}' and '{}' look like one maker: write them the same",
+                    m.maker, other.maker
+                ));
+            }
         }
         if m.maker.trim().is_empty() || m.name.trim().is_empty() {
             say("needs a maker and a name".into());
         }
         let t = m.mat_type();
-        if let Err(why) =
-            check_size(t.size_in).and_then(|()| check_values(t.nominal_mm(), |f| t.measured(f)))
-        {
+        if let Err(why) = check_size(t.size_in).and_then(|()| {
+            check_values(t.nominal_mm(), |f| {
+                match f {
+                    // Also that of the maker.
+                    MatField::Zero => all.shipped_zero(m).map(|v| v.at),
+                    _ => t.measured(f),
+                }
+            })
+        }) {
             say(why);
         }
         for field in MatField::ALL {
@@ -308,6 +343,8 @@ pub fn shipped_problems(text: &str) -> Vec<String> {
     for (id, p) in &shipped.plotter {
         if !crate::presets::is_system(id) {
             out.push(format!("plotter '{id}': there is no such built-in preset"));
+        } else if !crate::ProfileStore::system().is_model(id) {
+            out.push(format!("plotter '{id}': this preset is no plotter model"));
         }
         if let Some(v) = &p.zero {
             if let Err(why) = check_value(MatField::Zero, v.at) {
@@ -343,7 +380,26 @@ struct OwnType {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     maker: String,
     name: String,
-    size_in: [u32; 2],
+    #[serde(serialize_with = "whole_numbers")]
+    size_in: [f64; 2],
+}
+
+/// Writes `12` and not `12.0`; both load.
+fn whole_numbers<S: serde::Serializer>(size: &[f64; 2], s: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Inches {
+        Whole(u32),
+        Part(f64),
+    }
+    size.map(|n| {
+        if n.fract() == 0.0 && (0.0..=MAX_SIZE_MM).contains(&n) {
+            Inches::Whole(n as u32)
+        } else {
+            Inches::Part(n)
+        }
+    })
+    .serialize(s)
 }
 
 /// The person's values of one mat.
@@ -369,13 +425,6 @@ struct OwnMat {
 
 /// What own values belong to: [`OwnMat::mat`] and [`OwnMat::size_mm`].
 type Key = (String, Option<[f64; 2]>);
-
-fn key_of(m: &Media) -> Key {
-    let size = catalogue_id(&m.id)
-        .is_none()
-        .then_some([m.width_mm, m.height_mm]);
-    (m.id.clone(), size)
-}
 
 impl OwnMat {
     fn new((mat, size_mm): Key) -> Self {
@@ -456,10 +505,8 @@ impl Own {
         for (i, v) in self.value.iter().enumerate() {
             let say = |why: String| format!("the values of mat '{}': {why}", v.mat);
             let key = (v.mat.clone(), v.size_mm);
-            if v.size_mm.is_none() != catalogue_id(&v.mat).is_some() {
-                return Err(say(
-                    "size_mm belongs to a mat of a preset, and only there".into()
-                ));
+            if v.size_mm.is_none() && catalogue_id(&v.mat).is_none() {
+                return Err(say("size_mm is missing".into()));
             }
             if self.value[..i].iter().any(|o| o.is(&key)) {
                 return Err(say("they are there twice".into()));
@@ -476,14 +523,14 @@ impl Own {
 
 // -------------------------------------------------------------- checks
 
-fn check_size(size_in: [u32; 2]) -> Result<(), String> {
-    if size_in.contains(&0) {
+fn check_size(size_in: [f64; 2]) -> Result<(), String> {
+    if size_in.iter().any(|n| !n.is_finite()) {
+        return Err("the size needs two numbers in inches".into());
+    }
+    if size_in.iter().any(|n| *n <= 0.0) {
         return Err("the width and the height must be above 0".into());
     }
-    if size_in
-        .iter()
-        .any(|n| f64::from(*n) * MM_PER_IN > MAX_SIZE_MM)
-    {
+    if size_in.iter().any(|n| *n * MM_PER_IN > MAX_SIZE_MM) {
         return Err(format!("sizes above {MAX_SIZE_MM} mm are not supported"));
     }
     Ok(())
@@ -509,6 +556,9 @@ fn check_value(field: MatField, at: [f64; 2]) -> Result<(), String> {
 fn check_own(field: MatField, v: &OwnValue) -> Result<(), String> {
     if !matches!(v.from, ValueFrom::Typed | ValueFrom::Measured) {
         return Err("a value of your own is typed in or measured".into());
+    }
+    if !v.on.is_empty() && !is_day(&v.on) {
+        return Err("the day of a value must be written as YYYY-MM-DD, or left out".into());
     }
     v.at.map_or(Ok(()), |at| check_value(field, at))
 }
@@ -553,14 +603,30 @@ fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-/// `name` as an id: small letters and digits, single hyphens between.
+/// `maker` without what is easy to mistype: upper case and spaces.
+fn squeezed(maker: &str) -> String {
+    let small = maker.to_lowercase();
+    small.split_whitespace().collect()
+}
+
+/// `name` as an id: small letters and digits, single hyphens between, and
+/// the dot of a number as in "4.5".
 fn slug(name: &str) -> String {
-    let small = name.to_lowercase();
-    let parts: Vec<&str> = small
-        .split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit())
-        .filter(|p| !p.is_empty())
-        .collect();
-    parts.join("-")
+    let small: Vec<char> = name.to_lowercase().chars().collect();
+    let digit = |i: Option<usize>| {
+        i.and_then(|i| small.get(i))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let mut out = String::new();
+    for (i, c) in small.iter().enumerate() {
+        let dot = *c == '.' && digit(i.checked_sub(1)) && digit(Some(i + 1));
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || dot {
+            out.push(*c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
 }
 
 // ----------------------------------------------------------- both of it
@@ -630,6 +696,18 @@ impl LiningUp {
         shipped.chain(own).collect()
     }
 
+    /// True when the mat id `media_id` names a mat type there is.
+    pub(crate) fn has(&self, media_id: &str) -> bool {
+        catalogue_id(media_id).is_some_and(|id| {
+            self.shipped.mat.iter().any(|m| m.id == id) || self.own.mat.iter().any(|m| m.id == id)
+        })
+    }
+
+    fn key_of(&self, m: &Media) -> Key {
+        let size = (!self.has(&m.id)).then_some([m.width_mm, m.height_mm]);
+        (m.id.clone(), size)
+    }
+
     /// Adds every mat type to `media` that has the size of one of its mats:
     /// a copy of the first mat of that size.
     pub(crate) fn add_to(&self, media: &mut Vec<Media>) {
@@ -653,7 +731,7 @@ impl LiningUp {
 
     pub(crate) fn own_value(&self, m: &Media, field: MatField) -> Option<&OwnValue> {
         (!m.is_roll())
-            .then(|| self.own.get(&key_of(m), field))
+            .then(|| self.own.get(&self.key_of(m), field))
             .flatten()
     }
 
@@ -674,11 +752,17 @@ impl LiningUp {
         }
         let id = catalogue_id(&m.id)?;
         let mat = self.shipped.mat.iter().find(|s| s.id == id)?;
-        match mat.get(field) {
-            Some(v) => Some(v.value(ValueFrom::Shipped)),
+        match field {
+            MatField::Zero => self.shipped_zero(mat),
             // The sizes of a maker differ in everything but the zero.
-            None if field == MatField::Zero => self.zero_of_maker(&mat.maker),
-            None => None,
+            _ => mat.get(field).map(|v| v.value(ValueFrom::Shipped)),
+        }
+    }
+
+    fn shipped_zero(&self, mat: &ShippedMat) -> Option<Value> {
+        match &mat.zero {
+            Some(v) => Some(v.value(ValueFrom::Shipped)),
+            None => self.zero_of_maker(&mat.maker),
         }
     }
 
@@ -702,23 +786,23 @@ impl LiningUp {
     }
 
     /// With the person's value `value` for `field` of `m`; `None` goes back
-    /// to the shipped one.
+    /// to the shipped one. `held` says whether a preset has the mat itself.
     pub(crate) fn with_value(
         &self,
         m: &Media,
         field: MatField,
         value: Option<OwnValue>,
+        held: impl Fn(&str) -> bool,
     ) -> Result<Self, String> {
         if m.is_roll() {
             return Err("a roll has nothing printed on it to measure".into());
         }
-        let nominal = match catalogue_id(&m.id) {
-            Some(id) => self
-                .mat_types()
-                .iter()
-                .find(|t| t.id == id)
-                .ok_or("this mat is not in the list of mats any more")?
-                .nominal_mm(),
+        let types = self.mat_types();
+        let nominal = match types.iter().find(|t| t.media_id() == m.id) {
+            Some(t) => t.nominal_mm(),
+            None if catalogue_id(&m.id).is_some() && !held(&m.id) => {
+                return Err("this mat is not in the list of mats any more".into());
+            }
             None => [m.width_mm, m.height_mm],
         };
         if let Some(v) = &value {
@@ -728,18 +812,11 @@ impl LiningUp {
         // one is always allowed, so nobody gets stuck.
         let removed = value.as_ref().is_some_and(|v| v.at.is_none());
         let mut next = self.clone();
-        next.own.set(&key_of(m), field, value);
+        next.own.set(&self.key_of(m), field, value);
         if !removed {
-            check_values(nominal, |f| next.measured(m, f))?;
+            check_values(nominal, |f| next.value(m, f).map(|v| v.at))?;
         }
         Ok(next)
-    }
-
-    /// What was measured on `m` itself, not on other sizes of its maker.
-    fn measured(&self, m: &Media, field: MatField) -> Option<[f64; 2]> {
-        self.value(m, field)
-            .filter(|v| v.from != ValueFrom::ShippedForMaker)
-            .map(|v| v.at)
     }
 
     /// With the person's own mat `mat`, and its id. An empty id makes a new

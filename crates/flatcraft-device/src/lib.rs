@@ -25,7 +25,7 @@ pub use facts::{FirstLine, JobFacts};
 pub use flatcraft_core::geometry::RingDirection;
 pub use job::JobEnd;
 pub use lining_up::{
-    CATALOGUE_PREFIX, MATS_FILE, MatField, MatType, OwnValue, Value, ValueFrom, catalogue_id,
+    CATALOGUE_PREFIX, MATS_FILE, MatField, MatType, OwnValue, ValueFrom, catalogue_id,
 };
 pub use profile::{
     AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,

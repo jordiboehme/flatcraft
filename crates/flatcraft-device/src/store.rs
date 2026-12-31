@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
-use crate::lining_up::{self, LiningUp, MATS_FILE, MatField, MatType, OwnValue, catalogue_id};
+use crate::lining_up::{self, LiningUp, MATS_FILE, MatField, MatType, OwnValue};
 use crate::presets;
 use crate::profile::{
     Media, PlotterProfile, Protocol, TransportSpec, imitated, imitated_or_self, simulator_id,
@@ -1277,6 +1277,16 @@ impl ProfileStore {
         self.resolve(Kind::Plotter, id)
     }
 
+    /// The ids of the mats the preset `id` holds itself or inherits, without
+    /// those of the catalogue.
+    fn held_mats(&self, id: &str) -> Vec<String> {
+        let table = self.resolve_table(Kind::Plotter, id, &mut Vec::new()).ok();
+        let mats = table.as_ref().and_then(|t| t.get("media")?.as_array());
+        (mats.into_iter().flatten().filter_map(media_id))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The mats of the catalogue: the shipped ones, then the person's own.
     pub fn mat_types(&self) -> Vec<MatType> {
         self.lining_up.mat_types()
@@ -1311,41 +1321,48 @@ impl ProfileStore {
         lining_up::hold_mm(mat, at(MatField::Grid), at(MatField::Glue))
     }
 
+    /// The protocol and the transport of the preset `id`.
+    fn spoken(&self, id: &str) -> Option<(Protocol, TransportSpec)> {
+        let t = self
+            .resolve_table(Kind::Plotter, id, &mut Vec::new())
+            .ok()?;
+        let protocol = t.get("protocol")?.clone().try_into().ok()?;
+        let transport = t.get("transport")?.clone().try_into().ok()?;
+        Some((protocol, transport))
+    }
+
+    /// True when `id` is the built-in preset of a plotter model: one that is
+    /// driven over USB. A file machine or the test machine only plays one.
+    pub(crate) fn is_model(&self, id: &str) -> bool {
+        self.plotters.get(id).is_some_and(|e| e.system)
+            && matches!(self.spoken(id), Some((_, TransportSpec::Usb { .. })))
+    }
+
     /// The shipped value of the plotter `preset_id`: where its zero lands on
-    /// a mat. A preset has that of the built-in preset it is or inherits
-    /// from while it writes the same plotter language, over USB also to the
-    /// same USB ids. A simulator has that of the plotter it imitates.
+    /// a mat. A preset has that of the first built-in plotter model it is or
+    /// inherits from, and none when nobody measured that model. It has to
+    /// write the same plotter language, over USB also to the same USB ids. A
+    /// simulator has that of the plotter it imitates.
     pub fn shipped_plotter_value(&self, preset_id: &str) -> Option<lining_up::Value> {
         let id = imitated_or_self(preset_id);
-        let spoken = |id: &str| -> Option<(Protocol, TransportSpec)> {
-            let t = self
-                .resolve_table(Kind::Plotter, id, &mut Vec::new())
-                .ok()?;
-            let protocol = t.get("protocol")?.clone().try_into().ok()?;
-            let transport = t.get("transport")?.clone().try_into().ok()?;
-            Some((protocol, transport))
-        };
-        let (protocol, transport) = spoken(id)?;
+        let (protocol, transport) = self.spoken(id)?;
         let mut at = id;
         // Resolving it above found no cycle.
-        loop {
-            let e = self.plotters.get(at)?;
-            if e.system
-                && let Some(value) = self.lining_up.plotter_value(at)
-            {
-                let (of, reached) = spoken(at)?;
-                let same = protocol.language() == of.language()
-                    && (!matches!(transport, TransportSpec::Usb { .. }) || transport == reached);
-                return same.then_some(value);
-            }
-            at = e.table.get("inherits").and_then(Value::as_str)?;
+        while !self.is_model(at) {
+            let parent = self.plotters.get(at)?.table.get("inherits");
+            at = parent.and_then(Value::as_str)?;
         }
+        let (of, reached) = self.spoken(at)?;
+        let same = protocol.language() == of.language()
+            && (!matches!(transport, TransportSpec::Usb { .. }) || transport == reached);
+        same.then(|| self.lining_up.plotter_value(at)).flatten()
     }
 
     /// Sets the person's value of `field` of `mat`, or goes back to the
     /// shipped one (`None`). An [`OwnValue`] with `at: None` removes the
     /// value. It belongs to the mat in every plotter: to its type for a mat
-    /// of the catalogue, else to its id and physical size.
+    /// of the catalogue, else to its id and physical size. A mat of a preset
+    /// that somebody gave the id of a catalogue mat shares its values.
     pub fn set_mat_value(
         &mut self,
         mat: &Media,
@@ -1354,7 +1371,9 @@ impl ProfileStore {
     ) -> Result<(), ProfileError> {
         let next = self
             .lining_up
-            .with_value(mat, field, value)
+            .with_value(mat, field, value, |mat| {
+                (self.plotters.keys()).any(|p| self.held_mats(p).iter().any(|m| m == mat))
+            })
             .map_err(|e| mat_error(&mat.name, e))?;
         self.write_lining_up(&mat.name, next)
     }
@@ -1653,9 +1672,14 @@ impl ProfileStore {
         profile: &PlotterProfile,
         parent: Option<&str>,
     ) -> Result<(), ProfileError> {
-        // The mats of the catalogue are not part of any preset.
+        // The mats of the catalogue are not part of any preset. One with
+        // such an id that the stored preset holds itself is.
+        let mut held = self.held_mats(&profile.id);
+        held.extend(parent.map(|p| self.held_mats(p)).unwrap_or_default());
         let mut profile = profile.clone();
-        profile.media.retain(|m| catalogue_id(&m.id).is_none());
+        profile
+            .media
+            .retain(|m| !self.lining_up.has(&m.id) || held.contains(&m.id));
         let profile = &profile;
         validate_media(&profile.id, profile)?;
         profile
@@ -1918,5 +1942,25 @@ mod tests {
         store.delete_user_plotter("mine").unwrap();
         assert!(store.plotter("mine").is_err(), "a delete drops the cache");
         assert_eq!(clone.plotter("mine").unwrap().scale_x, 1.02);
+    }
+
+    /// Two built-in plotter models may share values in their files, never
+    /// the place of their zero: a model nobody measured has none.
+    #[test]
+    fn the_value_of_a_plotter_never_comes_from_another_model() {
+        let shipped = "[plotter.silhouette-cameo-2]\nzero = { at = [11.4, 14.8] }\n";
+        let mut store = ProfileStore::load_with(Path::new(""), shipped).unwrap();
+        let mut add = |id: &str, parent: &str, system: bool| {
+            let text = format!("id = \"{id}\"\nname = \"{id}\"\ninherits = \"{parent}\"\n");
+            let table = text.parse::<Table>().unwrap();
+            store.plotters.insert(id.into(), Entry { table, system });
+        };
+        add("new-model", "silhouette-cameo-2", true);
+        add("copy-of-new", "new-model", false);
+        let value = |id: &str| store.shipped_plotter_value(id).map(|v| v.at);
+        assert_eq!(value("new-model"), None);
+        assert_eq!(value("copy-of-new"), None);
+        // A file machine is no model: it stands for the plotter it plays.
+        assert_eq!(value("file-output-gpgl-cameo2"), Some([11.4, 14.8]));
     }
 }

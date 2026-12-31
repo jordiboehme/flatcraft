@@ -21,9 +21,9 @@ maker = "Acme"
 name = "Acme 12x12"
 size_in = [12, 12]
 zero = { at = [12.0, 14.5], measured = { by = "Test", on = "2026-01-02", times = 3 } }
-grid = { at = [304.0, 304.0], measured = { by = "Test", on = "2026-01-02", times = 3 } }
-glue = { at = [300.0, 310.0], measured = { by = "Test", on = "2026-01-02", times = 3 } }
-outline = { at = [330.0, 350.0], measured = { by = "Test", on = "2026-01-02", times = 3 } }
+grid = { at = [250.0, 260.0], measured = { by = "Test", on = "2026-01-02", times = 3 } }
+glue = { at = [200.0, 300.0], measured = { by = "Test", on = "2026-01-02", times = 3 } }
+outline = { at = [400.0, 500.0], measured = { by = "Test", on = "2026-01-02", times = 3 } }
 
 [[mat]]
 id = "acme-12x24"
@@ -94,7 +94,7 @@ fn removed() -> Option<OwnValue> {
     })
 }
 
-fn own_mat(name: &str, size_in: [u32; 2]) -> MatType {
+fn own_mat(name: &str, size_in: [f64; 2]) -> MatType {
     MatType {
         id: String::new(),
         maker: "Garage".into(),
@@ -141,7 +141,9 @@ fn a_mat_of_a_brand_is_in_every_plotter_that_takes_its_size() {
 
     // An own mat, too, at once.
     let before = s.revision();
-    let id = s.save_own_mat(own_mat("Old faithful", [12, 12])).unwrap();
+    let id = s
+        .save_own_mat(own_mat("Old faithful", [12.0, 12.0]))
+        .unwrap();
     assert!(s.revision() > before);
     assert_eq!(id, "own-old-faithful");
     for plotter in [CAMEO, "silhouette-cameo-5"] {
@@ -299,7 +301,7 @@ fn a_mat_of_a_preset_has_one_value_per_id_and_size() {
     let mut mine = s.plotter(CAMEO).unwrap();
     mine.id = "mine".into();
     mine.name = "Mine".into();
-    mine.media[0].height_mm = 340.0;
+    mine.media[0].height_mm = 500.0;
     s.save_user_plotter(&mine, CAMEO).unwrap();
 
     let plain = mat(&s, CAMEO, "mat-12x12");
@@ -348,23 +350,23 @@ fn the_sizes_of_a_shipped_mat_can_be_changed() {
     let (d, mut s) = acme();
     let acme = mat(&s, CAMEO, "mat:acme-12x12");
     // Glue that ends before the grid is the limit, past it the grid is.
-    assert_eq!(s.mat_hold_mm(&acme), Some([300.0, 304.0]));
-    s.set_mat_value(&acme, MatField::Grid, typed([290.0, 290.0]))
+    assert_eq!(s.mat_hold_mm(&acme), Some([200.0, 260.0]));
+    s.set_mat_value(&acme, MatField::Grid, typed([210.0, 220.0]))
         .unwrap();
-    s.set_mat_value(&acme, MatField::Glue, typed([295.0, 280.0]))
+    s.set_mat_value(&acme, MatField::Glue, typed([240.0, 190.0]))
         .unwrap();
-    s.set_mat_value(&acme, MatField::Outline, typed([320.0, 340.0]))
+    s.set_mat_value(&acme, MatField::Outline, typed([600.0, 700.0]))
         .unwrap();
     let mut s = again(&d);
     for (f, want) in [
-        (MatField::Grid, [290.0, 290.0]),
-        (MatField::Glue, [295.0, 280.0]),
-        (MatField::Outline, [320.0, 340.0]),
+        (MatField::Grid, [210.0, 220.0]),
+        (MatField::Glue, [240.0, 190.0]),
+        (MatField::Outline, [600.0, 700.0]),
     ] {
         let v = s.mat_value(&acme, f).unwrap();
         assert_eq!((v.at, v.from), (want, ValueFrom::Typed));
     }
-    assert_eq!(s.mat_hold_mm(&acme), Some([290.0, 280.0]));
+    assert_eq!(s.mat_hold_mm(&acme), Some([210.0, 190.0]));
     let zero = s.mat_value(&acme, MatField::Zero).unwrap();
     assert_eq!(
         zero.from,
@@ -374,7 +376,7 @@ fn the_sizes_of_a_shipped_mat_can_be_changed() {
 
     // Without a measured grid that of the preset counts.
     s.set_mat_value(&acme, MatField::Grid, removed()).unwrap();
-    assert_eq!(s.mat_hold_mm(&acme), Some([295.0, 280.0]));
+    assert_eq!(s.mat_hold_mm(&acme), Some([240.0, 190.0]));
     s.set_mat_value(&acme, MatField::Glue, removed()).unwrap();
     assert_eq!(s.mat_hold_mm(&acme), None);
 }
@@ -410,7 +412,7 @@ fn the_maker_stands_in_only_when_its_sizes_agree() {
     let id = s
         .save_own_mat(MatType {
             maker: "Acme".into(),
-            ..own_mat("Copycat", [12, 12])
+            ..own_mat("Copycat", [12.0, 12.0])
         })
         .unwrap();
     let copycat = mat(&s, CAMEO, &format!("mat:{id}"));
@@ -478,18 +480,18 @@ fn a_zero_outside_the_mat_is_refused() {
     };
     use MatField::{Glue, Grid, Outline, Zero};
     for (m, f, v, says) in [
-        (&acme, Zero, [330.0, 14.5], "330.0 x 350.0"),
+        (&acme, Zero, [400.0, 14.5], "400.0 x 500.0"),
         // Without a known outline the nominal size counts.
         (&bolt, Zero, [12.0, 305.0], "304.8 x 304.8"),
         (&acme, Zero, [-0.1, 14.5], "negative"),
         (&acme, Zero, [f64::NAN, 14.5], "two numbers"),
-        (&acme, Grid, [f64::INFINITY, 304.0], "two numbers"),
-        (&acme, Grid, [0.0, 304.0], "above 0"),
-        (&acme, Glue, [300.0, -1.0], "above 0"),
-        (&acme, Outline, [12.0, 350.0], "printed zero"),
-        // 12.0 + 304.0 is more than 315.0.
-        (&acme, Outline, [315.0, 350.0], "316.0 x 318.5"),
-        (&acme, Grid, [318.1, 304.0], "must end on the mat"),
+        (&acme, Grid, [f64::INFINITY, 260.0], "two numbers"),
+        (&acme, Grid, [0.0, 260.0], "above 0"),
+        (&acme, Glue, [200.0, -1.0], "above 0"),
+        (&acme, Outline, [12.0, 500.0], "printed zero"),
+        // 12.0 + 250.0 is more than 255.0.
+        (&acme, Outline, [255.0, 500.0], "262.0 x 274.5"),
+        (&acme, Grid, [388.1, 260.0], "must end on the mat"),
         (&roll, Zero, [12.0, 14.5], "roll"),
     ] {
         let text = why(&mut s, m, f, typed(v));
@@ -506,27 +508,30 @@ fn a_zero_outside_the_mat_is_refused() {
     assert_eq!(s.revision(), 0);
     // A grid may end beyond the nominal size: nobody measured the mat.
     s.set_mat_value(&bolt, Zero, typed([12.0, 14.5])).unwrap();
-    s.set_mat_value(&bolt, Grid, typed([304.0, 304.0])).unwrap();
+    s.set_mat_value(&bolt, Grid, typed([700.0, 700.0])).unwrap();
 }
 
 #[test]
 fn an_own_mat_needs_a_free_name_and_a_size() {
     let (d, mut s) = acme();
-    let id = s.save_own_mat(own_mat("Mine", [12, 12])).unwrap();
+    let id = s.save_own_mat(own_mat("Mine", [12.0, 12.0])).unwrap();
     for (name, size, says) in [
-        ("  ", [12, 12], "needs a name"),
-        (" mine ", [12, 24], "already"),
-        ("ACME 12x12", [12, 12], "already"),
-        ("Mat 12x12", [12, 12], "already"),
-        ("Fine", [0, 12], "above 0"),
-        ("Fine", [12, 4_000_000], "not supported"),
+        ("  ", [12.0, 12.0], "needs a name"),
+        (" mine ", [12.0, 24.0], "already"),
+        ("ACME 12x12", [12.0, 12.0], "already"),
+        ("Mat 12x12", [12.0, 12.0], "already"),
+        ("Fine", [0.0, 12.0], "above 0"),
+        ("Fine", [12.0, 4_000_000.0], "not supported"),
+        ("Fine", [-4.5, 12.0], "above 0"),
+        ("Fine", [f64::NAN, 12.0], "two numbers"),
+        ("Fine", [4.5, f64::INFINITY], "two numbers"),
     ] {
         let e = s.save_own_mat(own_mat(name, size)).unwrap_err().to_string();
         assert!(e.contains(says), "{name}: {e}");
     }
     let far = MatType {
         zero_mm: Some([12.0, 400.0]),
-        ..own_mat("Far", [12, 12])
+        ..own_mat("Far", [12.0, 12.0])
     };
     assert!(s.save_own_mat(far).is_err());
     let shipped = s.mat_types()[0].clone();
@@ -546,7 +551,7 @@ fn an_own_mat_needs_a_free_name_and_a_size() {
     assert!(t.is_own());
     assert_eq!(t.zero_mm, Some([12.0, 14.5]));
     t.name = "Mine, renamed".into();
-    t.outline_mm = Some([330.0, 350.0]);
+    t.outline_mm = Some([400.0, 500.0]);
     assert_eq!(s.save_own_mat(t.clone()).unwrap(), id, "the id stays");
     let s2 = again(&d);
     assert_eq!(s2.own_mat_value(&media, MatField::Zero), Some(&measured));
@@ -556,11 +561,11 @@ fn an_own_mat_needs_a_free_name_and_a_size() {
 
     // Names without a letter for an id, and the values go with the mat.
     assert_eq!(
-        s.save_own_mat(own_mat("垫子", [12, 12])).unwrap(),
+        s.save_own_mat(own_mat("垫子", [12.0, 12.0])).unwrap(),
         "own-mat"
     );
     assert_eq!(
-        s.save_own_mat(own_mat("毯", [12, 12])).unwrap(),
+        s.save_own_mat(own_mat("毯", [12.0, 12.0])).unwrap(),
         "own-mat-2"
     );
     s.delete_own_mat(&id).unwrap();
@@ -579,6 +584,8 @@ fn a_broken_mats_file_is_named_and_kept() {
         "[[value]]\nmat = \"mat:acme-12x12\"\nzero = { at = [12.0, 14.5], from = \"shipped\" }\n",
         "[[mat]]\nid = \"acme-12x12\"\nname = \"No own id\"\nsize_in = [12, 12]\n",
         "from_a_newer_flatcraft = 1\n",
+        "[[value]]\nmat = \"mat:acme-12x12\"\nzero = { at = [12.0, 14.5], from = \"typed\", on = \"soon\" }\n",
+        "[[mat]]\nid = \"own-x\"\nname = \"X\"\nsize_in = [nan, 12]\n",
     ] {
         let d = tempdir().unwrap();
         write(d.path(), MATS_FILE, text);
@@ -593,7 +600,7 @@ fn a_broken_mats_file_is_named_and_kept() {
         assert_eq!(at(s.mat_value(&acme, MatField::Zero)), Some([12.0, 14.5]));
         let e = s.set_mat_value(&acme, MatField::Zero, None).unwrap_err();
         assert!(e.to_string().contains("can't be read"), "{e}");
-        assert!(s.save_own_mat(own_mat("Mine", [12, 12])).is_err());
+        assert!(s.save_own_mat(own_mat("Mine", [12.0, 12.0])).is_err());
         assert_eq!(fs::read_to_string(d.path().join(MATS_FILE)).unwrap(), text);
 
         // Once it is gone it goes on, with the same shipped values.
@@ -661,9 +668,9 @@ fn every_shipped_value_says_when_it_was_measured() {
     // Each field of a mat, and the plotter, one at a time.
     for (start, says) in [
         ("zero = { at = [12.0, 14.5]", "the printed zero"),
-        ("grid = { at = [304.0, 304.0]", "the printed grid"),
-        ("glue = { at = [300.0, 310.0]", "the glue"),
-        ("outline = { at = [330.0, 350.0]", "the whole mat"),
+        ("grid = { at = [250.0, 260.0]", "the printed grid"),
+        ("glue = { at = [200.0, 300.0]", "the glue"),
+        ("outline = { at = [400.0, 500.0]", "the whole mat"),
     ] {
         let text = ACME.replace(&format!("{start}{line}"), start);
         assert_ne!(text, ACME);
@@ -682,12 +689,238 @@ fn every_shipped_value_says_when_it_was_measured() {
         ("on = \"2026-01-02\"", "on = \"soon\"", "YYYY-MM-DD"),
         ("by = \"Test\"", "by = \"\"", "who"),
         ("times = 3", "times = 0", "0 times"),
-        ("[12.0, 14.5]", "[400.0, 14.5]", "must lie on the mat"),
+        ("[12.0, 14.5]", "[900.0, 14.5]", "must lie on the mat"),
         ("id = \"bolt-12x12\"", "id = \"own-12x12\"", "no 'own-'"),
         ("id = \"bolt-12x12\"", "id = \"acme-12x12\"", "has the id"),
         ("plotter.silhouette-cameo-2", "plotter.nope", "no such"),
+        (
+            "plotter.silhouette-cameo-2",
+            "plotter.file-output-gpgl-cameo2",
+            "no plotter model",
+        ),
+        ("maker = \"Bolt\"", "maker = \"ACME\"", "'ACME' and 'Acme'"),
+        (
+            "maker = \"Bolt\"",
+            "maker = \"Ac me \"",
+            "'Ac me ' and 'Acme'",
+        ),
     ] {
         let text = found(&ACME.replace(from, to));
         assert!(text.contains(says), "{to}: {text}");
+    }
+}
+
+/// A person may have written a mat with such an id into a preset. It is a
+/// mat of that preset, not one of the catalogue.
+#[test]
+fn a_mat_of_a_preset_may_have_an_id_like_the_catalogue() {
+    let d = tempdir().unwrap();
+    let mats = r#"id = "hand"
+name = "Hand"
+inherits = "silhouette-cameo-2"
+media = [
+  { id = "mat:mine", name = "By hand", width_mm = 700.0, height_mm = 800.0 },
+  { id = "mat:bolt-12x12", name = "Also by hand", width_mm = 700.0, height_mm = 800.0 },
+]
+"#;
+    write(d.path(), "plotters/hand.toml", mats);
+    let mut s = again(&d);
+    let mut p = s.plotter("hand").unwrap();
+    p.scale_x = 1.01;
+    s.save_user_plotter(&p, CAMEO).unwrap();
+    let mut whole = p.clone();
+    whole.scale_x = 1.02;
+    let check = |s: &ProfileStore, scale: f64| {
+        let kept = s.plotter_unchecked("hand").unwrap();
+        assert_eq!(kept.scale_x, scale);
+        let like: Vec<&str> = (kept.media.iter())
+            .filter(|m| catalogue_id(&m.id).is_some())
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(like, ["By hand", "Also by hand"], "and no mat of Acme");
+    };
+    check(&again(&d), 1.01);
+    s.save_whole_plotter(&whole).unwrap();
+    check(&again(&d), 1.02);
+
+    // A copy takes the mat along, and a value belongs to its size, too.
+    let mut copy = p.clone();
+    copy.id = "copy".into();
+    copy.name = "Copy".into();
+    let i = copy.media.iter().position(|m| m.id == "mat:mine").unwrap();
+    copy.media[i].height_mm = 900.0;
+    copy.media[i].grid.height_mm = 900.0;
+    s.save_user_plotter(&copy, CAMEO).unwrap();
+    let mine = mat(&s, "hand", "mat:mine");
+    s.set_mat_value(&mine, MatField::Zero, typed([12.0, 14.5]))
+        .unwrap();
+    let s = again(&d);
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    assert_eq!(at(s.mat_value(&mine, MatField::Zero)), Some([12.0, 14.5]));
+    let other = mat(&s, "copy", "mat:mine");
+    assert_eq!(s.mat_value(&other, MatField::Zero), None);
+}
+
+#[test]
+fn the_zero_of_the_maker_counts_for_the_other_sizes() {
+    let (_d, mut s) = acme();
+    let wide = mat(&s, "silhouette-cameo-4-plus", "mat:acme-15x15");
+    s.set_mat_value(&wide, MatField::Outline, typed([390.0, 900.0]))
+        .unwrap();
+    let e = s
+        .set_mat_value(&wide, MatField::Grid, typed([380.0, 100.0]))
+        .unwrap_err();
+    assert!(e.to_string().contains("392.0 x 114.5"), "{e}");
+    s.set_mat_value(&wide, MatField::Grid, typed([370.0, 100.0]))
+        .unwrap();
+
+    // The same in the shipped file.
+    let line = "size_in = [15, 15]";
+    let m = "measured = { by = \"Test\", on = \"2026-01-02\", times = 1 }";
+    let sizes = format!(
+        "{line}\ngrid = {{ at = [380.0, 100.0], {m} }}\noutline = {{ at = [390.0, 900.0], {m} }}"
+    );
+    let found = shipped_problems(&ACME.replace(line, &sizes)).join("\n");
+    assert!(found.contains("392.0 x 114.5"), "{found}");
+}
+
+#[test]
+fn the_day_of_a_value_is_a_day_or_empty() {
+    let (_d, mut s) = acme();
+    let acme = mat(&s, CAMEO, "mat:acme-12x12");
+    let with = |on: &str| {
+        Some(OwnValue {
+            at: Some([12.0, 14.5]),
+            from: ValueFrom::Measured,
+            on: on.into(),
+        })
+    };
+    for on in [
+        "soon",
+        "2026-2-3",
+        "03.02.2026",
+        "2026-13-01",
+        "2026-02-00",
+        " ",
+    ] {
+        let e = s.set_mat_value(&acme, MatField::Zero, with(on));
+        let e = e.expect_err(on).to_string();
+        assert!(e.contains("YYYY-MM-DD"), "{on}: {e}");
+    }
+    for on in ["", "2026-02-03"] {
+        s.set_mat_value(&acme, MatField::Zero, with(on)).unwrap();
+        let day = s.mat_value(&acme, MatField::Zero).unwrap().on;
+        assert_eq!(day.unwrap_or_default(), on);
+    }
+}
+
+/// A folder in the place of the file: it cannot be read and not be written
+/// over, on every system.
+#[test]
+fn a_mats_file_that_cannot_be_read_is_named() {
+    let d = tempdir().unwrap();
+    write(d.path(), "mats.toml/keep.txt", "mine");
+    let mut s = again(&d);
+    assert_eq!(s.diagnostics().len(), 1);
+    assert_eq!(s.diagnostics()[0].path, d.path().join(MATS_FILE));
+    let acme = mat(&s, CAMEO, "mat:acme-12x12");
+    let e = s
+        .set_mat_value(&acme, MatField::Zero, removed())
+        .unwrap_err();
+    assert!(e.to_string().contains("can't be read"), "{e}");
+    assert!(d.path().join("mats.toml/keep.txt").exists());
+}
+
+#[test]
+fn a_write_that_fails_changes_nothing() {
+    let (d, mut s) = acme();
+    let id = s.save_own_mat(own_mat("Mine", [12.0, 12.0])).unwrap();
+    let acme = mat(&s, CAMEO, "mat:acme-12x12");
+    s.set_mat_value(&acme, MatField::Zero, typed([14.0, 14.0]))
+        .unwrap();
+    // Since the store was loaded, a folder took the place of the file.
+    fs::remove_file(d.path().join(MATS_FILE)).unwrap();
+    write(d.path(), "mats.toml/keep.txt", "mine");
+    let (before, types) = (s.revision(), s.mat_types());
+    let io = |e: ProfileError| assert!(matches!(e, ProfileError::Io { .. }), "{e}");
+    io(s.set_mat_value(&acme, MatField::Zero, None).unwrap_err());
+    io(s.save_own_mat(own_mat("Second", [12.0, 12.0])).unwrap_err());
+    io(s.delete_own_mat(&id).unwrap_err());
+    assert_eq!(s.revision(), before);
+    assert_eq!(s.mat_types(), types);
+    assert_eq!(at(s.mat_value(&acme, MatField::Zero)), Some([14.0, 14.0]));
+}
+
+#[test]
+fn half_inches_are_sizes_too() {
+    let (d, mut s) = acme();
+    let id = s
+        .save_own_mat(own_mat("Slim 4.5 x 12", [4.5, 12.0]))
+        .unwrap();
+    assert_eq!(id, "own-slim-4.5-x-12");
+    s.save_own_mat(own_mat("Plain", [12.0, 12.0])).unwrap();
+    let text = fs::read_to_string(d.path().join(MATS_FILE)).unwrap();
+    let flat: String = text.split_whitespace().collect();
+    assert!(flat.contains("size_in=[4.5,12"), "{text}");
+    assert!(!text.contains("12.0"), "whole sizes stay whole: {text}");
+    let s = again(&d);
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    let shown: Vec<String> = s.mat_types().iter().map(MatType::size_text).collect();
+    assert_eq!(
+        shown,
+        [
+            "12 x 12", "12 x 24", "15 x 15", "24 x 24", "12 x 12", "4.5 x 12", "12 x 12"
+        ]
+    );
+    let slim = ACME.replace("bolt-12x12", "bolt-8.5x12");
+    assert_eq!(
+        shipped_problems(&slim.replace(
+            "Bolt 12x12\"\nsize_in = [12, 12]",
+            "Bolt\"\nsize_in = [8.5, 12]"
+        )),
+        Vec::<String>::new()
+    );
+}
+
+/// Sizes half an inch apart are close together, and some plotters cut a
+/// little less than their mat: still every mat has one size.
+#[test]
+fn every_mat_has_only_the_size_it_has() {
+    let sizes = [4.5, 11.5, 12.0, 12.5, 14.5, 15.0, 15.5, 23.5, 24.0, 24.5];
+    let mut text = String::new();
+    for w in sizes {
+        for h in sizes {
+            text += &format!(
+                "[[mat]]\nid = \"t-{w}x{h}\"\nmaker = \"T\"\nname = \"T {w}x{h}\"\nsize_in = [{w}, {h}]\n"
+            );
+        }
+    }
+    let d = tempdir().unwrap();
+    // A plotter with mats of 11.5 inches: on the edge, with a border, and
+    // one as wide as a 12 inch mat but not as high.
+    let half = r#"id = "half"
+name = "Half"
+inherits = "silhouette-cameo-2"
+media = [
+  { id = "mat-12x12", name = "A", width_mm = 292.1, height_mm = 292.1 },
+  { id = "mat-12x24", name = "B", width_mm = 304.8, height_mm = 330.2, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 292.1 } },
+  { id = "b", name = "C", width_mm = 320.0, height_mm = 330.0, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 292.1, height_mm = 304.8 } },
+]
+"#;
+    write(d.path(), "plotters/half.toml", half);
+    let s = ProfileStore::load_with(d.path(), &text).unwrap();
+    for (plotter, want) in [
+        (CAMEO, &["12x12", "12x24"][..]),
+        ("silhouette-cameo-1", &["12x12", "12x24"]),
+        ("silhouette-cameo-4-plus", &["15x15"]),
+        ("silhouette-cameo-4-pro", &["24x24"]),
+        ("silhouette-cameo-pro-mk2", &["24x24"]),
+        ("half", &["11.5x11.5", "11.5x12", "12x11.5"]),
+    ] {
+        let found: Vec<String> = ids(&s, plotter)
+            .iter()
+            .filter_map(|id| id.strip_prefix("mat:t-").map(str::to_string))
+            .collect();
+        assert_eq!(found, want, "{plotter}");
     }
 }
