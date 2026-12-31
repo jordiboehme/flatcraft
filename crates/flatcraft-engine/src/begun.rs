@@ -194,12 +194,21 @@ pub(crate) fn take_in(at: &Folders) -> Option<String> {
 
 /// [`take_in`] while FlatCraft runs: what another one left that crashed since.
 /// A note that cannot be used waits for the next start, which tells the
-/// person. Whether something was taken in. Quick without notes; else it reads
-/// files, so never on the UI thread or under a lock.
-pub(crate) fn take_in_more(at: &Folders) -> bool {
-    let mut any = false;
-    outlines::guarded(|| any = take_in_gone(at));
-    any
+/// person. Quick without notes; else it reads files, so never on the UI thread
+/// or under a lock.
+pub(crate) fn take_in_more(at: &Folders) -> More {
+    let mut more = More::default();
+    outlines::guarded(|| more = take_in_gone(at));
+    more
+}
+
+/// What [`take_in_more`] did.
+#[derive(Default)]
+pub(crate) struct More {
+    /// Something is an earlier cut now.
+    pub any: bool,
+    /// What the person has to know, once: its note is gone.
+    pub told: Option<String>,
 }
 
 /// The note of the job `id`, when its run is gone.
@@ -210,24 +219,35 @@ fn gone(config_dir: &Path, id: &str) -> Option<Box<NoteFile>> {
     }
 }
 
-fn take_in_gone(at: &Folders) -> bool {
+fn take_in_gone(at: &Folders) -> More {
     let config_dir = &at.config;
     let mut ids = noted(config_dir);
     ids.retain(|id| gone(config_dir, id).is_some());
     if ids.is_empty() {
-        return false;
+        return More::default();
     }
     let _between_processes = locks::NotesLock::wait(config_dir);
     ids.sort();
-    let mut any = false;
+    let (mut any, mut told) = (false, Vec::new());
     // Another window may have taken one in meanwhile.
     for note in ids.iter().filter_map(|id| gone(config_dir, id)) {
         match take_in_one(at, &note) {
             Ok(()) => any = true,
+            Err(Untaken::NotTicked) => {
+                remove(config_dir, &note.entry.id);
+                told.push(not_ticked(&note.entry.document));
+            }
             Err(why) => say_on_stderr!("warning: the note about {} stays: {why}", note.entry.id),
         }
     }
-    any
+    More {
+        any,
+        told: joined(&told),
+    }
+}
+
+fn joined(told: &[String]) -> Option<String> {
+    (!told.is_empty()).then(|| told.join("\n"))
 }
 
 fn take_in_all(at: &Folders) -> Option<String> {
@@ -271,7 +291,7 @@ fn take_in_all(at: &Folders) -> Option<String> {
             }
         }
     }
-    (!told.is_empty()).then(|| told.join("\n"))
+    joined(&told)
 }
 
 /// The note `file` cannot be read.
@@ -303,8 +323,7 @@ fn not_ticked(document: &str) -> String {
 enum Untaken {
     #[error("{0}")]
     File(String),
-    /// It has its entry, and only the person can be told the rest. While
-    /// FlatCraft runs the note waits for the next start, which does it.
+    /// It has its entry, and only the person can be told the rest.
     #[error("the mat was lined up since")]
     NotTicked,
 }
@@ -324,7 +343,7 @@ fn take_in_one(at: &Folders, note: &NoteFile) -> Result<(), Untaken> {
         added.map_err(|e| Untaken::File(e.to_string()))?;
     }
     earlier::tick_logged(at, e, &note.stays, note.start_mm).map_err(|why| match why {
-        NotTicked::File(why) => Untaken::File(why),
+        NotTicked::File(why) | NotTicked::Unchecked(why) => Untaken::File(why),
         NotTicked::Waited => Untaken::NotTicked,
     })?;
     remove(config_dir, &e.id);

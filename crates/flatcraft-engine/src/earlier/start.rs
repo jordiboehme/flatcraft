@@ -9,10 +9,10 @@
 
 use std::path::PathBuf;
 
-use flatcraft_device::{PlotterProfile, ProfileStore};
+use flatcraft_device::{MATS_FILE, PlotterProfile, ProfileStore};
 
 use crate::jobs::state::FrozenJob;
-use crate::machines::{self, Machine, MachineId, Machines};
+use crate::machines::{self, Machine};
 use crate::session::Session;
 
 /// How far two starts may lie apart and still be the same one, mm, sideways
@@ -56,14 +56,21 @@ impl Starts {
         }
     }
 
-    /// As the files have it now. Slow.
-    pub(super) fn read(at: &Folders, machine: &MachineId, mat_id: &str) -> Self {
-        let read = || {
-            let all = Machines::read(&at.config).ok()?;
-            let profiles = ProfileStore::load(&at.profiles).ok()?;
-            Some(Self::of(&profiles, all.get(machine)?, mat_id))
-        };
-        read().unwrap_or_default()
+    /// As the files of the presets and the mats have it now, for `machine` as
+    /// its file has it. The error says which one cannot be read: what the
+    /// store takes in its place may lie elsewhere. Slow.
+    pub(super) fn read(at: &Folders, machine: &Machine, mat_id: &str) -> Result<Self, String> {
+        let profiles = ProfileStore::load(&at.profiles).map_err(|e| e.to_string())?;
+        let mats = at.profiles.join(MATS_FILE);
+        let own = Some(&machine.profile_id);
+        let unread = (profiles.diagnostics().iter())
+            .find(|d| d.path == mats || d.id.as_ref() == own && !d.shadows_system);
+        if let Some(d) = unread {
+            return Err(format!("{}: {}", d.path.display(), d.reason));
+        }
+        let preset = profiles.plotter(&machine.profile_id);
+        preset.map_err(|e| e.to_string())?;
+        Ok(Self::of(&profiles, machine, mat_id))
     }
 
     /// The start that is meant by what is written.

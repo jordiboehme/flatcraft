@@ -701,9 +701,10 @@ impl Session {
 
     /// The person's zero of the plotter of `machine`, saved at once; an empty
     /// one goes back to the value FlatCraft ships. Refused with the reason
-    /// when it cannot be, and for a machine that is no plotter over USB. Gives how many jobs of the machine that have not
-    /// started keep the place they were made for: a job is frozen when it is
-    /// sent, so this is allowed while one runs, too.
+    /// when it cannot be, and for a machine that is no plotter over USB. Gives
+    /// how many jobs of the machine that have not started keep the place they
+    /// were made for: a job is frozen when it is sent, so this is allowed while
+    /// one runs, too.
     pub fn set_plotter_zero(
         &mut self,
         machine: &MachineId,

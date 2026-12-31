@@ -547,12 +547,25 @@ pub fn new_sheet(s: &mut Session, key: &SheetKey) -> Result<(), String> {
 
 /// Forgets the ticks of the sheet `key` that do not count any more
 /// ([`Sheet::moved`]). The window does it once it said so, so it is said once
-/// and not at each start.
+/// and not at each start. Those cut without a colour count for the sheet of
+/// every colour, and are told for all of them; the sheet without one keeps its
+/// own ticks until its own note.
 pub fn forget_moved(s: &mut Session, key: &SheetKey) -> Result<(), String> {
-    change(s, key, |earlier, starts| {
+    let done = change(s, key, |earlier, starts| {
+        let of_material =
+            |e: &&mut Ticks| e.mat_id == key.mat_id && e.material_id == key.material_id;
+        for e in earlier.sheets.iter_mut().filter(of_material) {
+            if !starts.is_now(e.start_mm) {
+                e.any_colour.clear();
+            }
+        }
         let (ticks, _) = earlier.ticks(key, starts);
         earlier.set_ticks(key, ticks, starts);
-    })
+    });
+    if let Err(why) = &done {
+        say_on_stderr!("warning: ticks from before a mat was lined up stay in the file: {why}");
+    }
+    done
 }
 
 /// Changes what is remembered of the machine of `key` as the file has it now,
@@ -735,6 +748,8 @@ fn entry_of(id: &str) -> &str {
 pub(crate) enum NotTicked {
     /// `machines.toml` cannot be read or written, with the details.
     File(String),
+    /// Nobody can say where its mat lies now, with the details.
+    Unchecked(String),
     /// Its mat was lined up while it waited or was cut.
     Waited,
 }
@@ -747,6 +762,9 @@ impl NotTicked {
                 "since {} could not be read or written",
                 machines::FILE_NAME
             )),
+            Self::Unchecked(_) => {
+                not_ticked("since I could not check whether its mat was lined up meanwhile")
+            }
             Self::Waited => WAITED.into(),
         }
     }
@@ -771,7 +789,7 @@ fn said(ticked: Option<Result<bool, NotTicked>>) -> Result<bool, String> {
     match ticked {
         Some(Ok(changed)) => Ok(changed),
         Some(Err(why)) => {
-            if let NotTicked::File(why) = &why {
+            if let NotTicked::File(why) | NotTicked::Unchecked(why) = &why {
                 say_on_stderr!("warning: the job is not ticked as an earlier cut: {why}");
             }
             Err(why.said())
@@ -839,10 +857,10 @@ fn tick_saved(
         }
     };
     // Off, as for most jobs: nothing more is read or written.
-    if !(all.get(machine)).is_some_and(|m| m.remembered.earlier.on) {
+    let Some(own) = all.get(machine).filter(|m| m.remembered.earlier.on) else {
         return Ok(false);
-    }
-    let starts = Starts::read(at, machine, mat_id);
+    };
+    let starts = Starts::read(at, own, mat_id).map_err(NotTicked::Unchecked)?;
     if !tick_in(&mut all.clone(), machine, mat_id, entry_id, parts, &starts) {
         return Ok(false);
     }

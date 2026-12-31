@@ -557,25 +557,93 @@ fn a_roll_and_a_file_leave_no_note() {
 }
 
 /// The mat was lined up between the crash and the next start: the job is in
-/// the journal, and the person is told that it is not ticked. Once.
+/// the journal, and the person is told that it is not ticked. Once. The note
+/// of FlatCraft 0.6.0 does not say where the grid started.
 #[test]
 fn a_crash_from_before_the_mat_was_lined_up_is_told() {
     let (mut shop, _) = shop();
     on(&mut shop.s);
-    let left = crashes(&mut shop, &[At::First]).remove(0);
-    let note = left.path().join(begun::DIR).join(&notes(left.path())[0]);
-    let text = std::fs::read(&note).unwrap();
-    std::fs::remove_file(&note).unwrap();
-    let mut s = start(left.path());
-    mat_at(&mut s, [12.0, 14.5]);
-    plotter_at(&mut s, [11.4, 14.8]);
-    std::fs::write(&note, text).unwrap();
+    let both = crashes(&mut shop, &[At::First, At::Sent]);
+    for (left, of_0_6_0) in both.iter().zip([false, true]) {
+        let note = left.path().join(begun::DIR).join(&notes(left.path())[0]);
+        let mut text: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+        std::fs::remove_file(&note).unwrap();
+        if of_0_6_0 {
+            text.as_object_mut().unwrap().remove("start_mm").unwrap();
+        }
+        let mut s = start(left.path());
+        mat_at(&mut s, [12.0, 14.5]);
+        plotter_at(&mut s, [11.4, 14.8]);
+        std::fs::write(&note, text.to_string()).unwrap();
 
+        let mut s = start(left.path());
+        let told = s.take_prefs_warning().unwrap();
+        assert!(told.contains("lined up since"), "{told}");
+        assert_eq!(entries(left.path()).len(), 1);
+        assert_eq!(now(&s).jobs, [] as [String; 0]);
+        assert_eq!(notes(left.path()), [] as [String; 0]);
+        assert_eq!(start(left.path()).take_prefs_warning(), None);
+    }
+}
+
+/// The same while FlatCraft runs: it is told once, not only at the next start.
+#[test]
+fn a_crash_beside_a_mat_that_was_lined_up_since_is_told_once() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let both = crashes(&mut shop, &[At::First, At::Sent]);
+    for (left, at_the_check) in both.iter().zip([false, true]) {
+        let mut s = beside_a_crash(left);
+        mat_at(&mut s, [12.0, 14.5]);
+        plotter_at(&mut s, [11.4, 14.8]);
+        let s = Mutex::new(s);
+        let look = || {
+            let mut own = s.lock().unwrap();
+            if !at_the_check {
+                drop(own);
+                let done = flatcraft_engine::unlocked::execute(
+                    &s,
+                    "document.check",
+                    json!({}),
+                    Origin::Agent,
+                );
+                done.unwrap();
+                return;
+            }
+            own.use_transports(Box::new(Plotter::with(|_, _| {})));
+            let id = own.jobs.submit(frozen(&own));
+            until("no start check", || {
+                matches!(own.jobs.get(id).unwrap().state, JobState::Waiting(_))
+            });
+            own.jobs.cancel(id);
+        };
+        look();
+        let told = s.lock().unwrap().take_prefs_warning().unwrap();
+        assert!(told.contains("lined up since"), "{told}");
+        assert_eq!(notes(left.path()), [] as [String; 0]);
+        assert_eq!(entries(left.path()).len(), 1);
+        look();
+        assert_eq!(s.lock().unwrap().take_prefs_warning(), None);
+        assert_eq!(start(left.path()).take_prefs_warning(), None);
+    }
+}
+
+/// Whether the mat was lined up since cannot be read: the note stays for the
+/// next start.
+#[test]
+fn a_crash_whose_mat_cannot_be_checked_waits() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let left = crashes(&mut shop, &[At::First]).remove(0);
+    let mats = left.path().join(flatcraft_device::MATS_FILE);
+    std::fs::write(&mats, "mat = 3").unwrap();
+    let told = start(left.path()).take_prefs_warning().unwrap();
+    assert!(told.contains("I try again at the next start"), "{told}");
+    assert_eq!(notes(left.path()).len(), 1);
+    std::fs::remove_file(&mats).unwrap();
     let mut s = start(left.path());
-    let told = s.take_prefs_warning().unwrap();
-    assert!(told.contains("lined up since"), "{told}");
+    assert_eq!(s.take_prefs_warning(), None);
+    assert_eq!(now(&s).jobs.len(), 1);
     assert_eq!(entries(left.path()).len(), 1);
-    assert_eq!(now(&s).jobs, [] as [String; 0]);
-    assert_eq!(notes(left.path()), [] as [String; 0]);
-    assert_eq!(start(left.path()).take_prefs_warning(), None);
 }

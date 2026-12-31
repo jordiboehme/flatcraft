@@ -204,7 +204,7 @@ pub(crate) fn catch_up_in(session: &Mutex<Session>, doc: Option<u64>, again: boo
         index.map(|_| Folders::of(&s))
     };
     if let Some(at) = on {
-        crate::begun::take_in_more(&at);
+        take_in_left(session, &at);
     }
     let mut again = again;
     // A job may end or a tick change while the files are read.
@@ -234,10 +234,17 @@ pub fn left_behind(s: &Session) -> Option<Folders> {
 }
 
 /// Makes earlier cuts of what a FlatCraft left that crashed in the middle of
-/// a cut; whether there was any. Slow: never on the UI thread or under the
+/// a cut; whether there was any. What the person has to know of it is kept for
+/// [`Session::take_prefs_warning`]. Slow: never on the UI thread or under the
 /// session lock. The machines follow by [`Session::follow_tools`].
-pub fn take_in_left(at: &Folders) -> bool {
-    crate::begun::take_in_more(at)
+pub fn take_in_left(session: &Mutex<Session>, at: &Folders) -> bool {
+    let more = crate::begun::take_in_more(at);
+    let told = more.told.is_some();
+    if told {
+        let s = session.lock().unwrap_or_else(PoisonError::into_inner);
+        s.jobs.tell_begun(more.told);
+    }
+    more.any || told
 }
 
 /// The mat of the design `st` when it is on for its machine; `None` on a

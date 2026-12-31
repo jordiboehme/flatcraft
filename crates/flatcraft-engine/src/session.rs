@@ -1842,11 +1842,12 @@ impl Session {
     }
 
     /// The warning about a broken or unreadable preferences file that was
-    /// not shown yet, if any. The window shows it as a toast. What the start
-    /// found about a cut comes first.
+    /// not shown yet, if any. The window shows it as a toast. What was found
+    /// about a cut of a FlatCraft that crashed comes first.
     pub fn take_prefs_warning(&mut self) -> Option<String> {
         self.begun_warning
             .take()
+            .or_else(|| self.jobs.take_begun_told())
             .or_else(|| self.prefs_warning.take())
     }
 

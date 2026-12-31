@@ -1531,3 +1531,141 @@ fn a_change_that_nobody_looks_at_is_told_later() {
     w.h.run_plan();
     assert!(w.says(LINED_UP));
 }
+
+/// The sheet without a colour begins with the old ticks of the red one and
+/// the fresh one of the blue one: the note stays until the ticks change.
+#[test]
+fn the_note_beside_a_fresh_tick_stays() {
+    let (mut w, blue) = window(|s, _| {
+        jobs::line_up(s, [12.0, 14.5], [11.4, 14.8]);
+        switch(s, true);
+        material(s, jobs::VINYL, Some("#D62828"));
+        rect(s, "Red fox", FOX);
+        cut(s, "Red fox");
+        empty(s);
+        jobs::plotter_at(s, [11.4, 14.5]);
+        material(s, jobs::VINYL, Some("#1D4ED8"));
+        rect(s, "Blue fox", FOX);
+        let blue = cut(s, "Blue fox");
+        empty(s);
+        blue
+    });
+    for _ in 0..4 {
+        w.h.run_plan();
+        assert_eq!(ticked(&w.s), std::slice::from_ref(&blue));
+        assert!(w.says(LINED_UP));
+    }
+    assert!(!sheet(&w.s).moved, "it was not told");
+    tick(&w.s, &[]);
+    w.h.run_plan();
+    assert!(!w.says(LINED_UP));
+    tick(&w.s, &[&blue]);
+    w.h.run_plan();
+    assert!(!w.says(LINED_UP));
+}
+
+/// Whether the old ticks of `id` are still in the machines file.
+fn kept(w: &Window, id: &str) -> bool {
+    let file = std::fs::read_to_string(w.dir.path().join("machines.toml"));
+    file.unwrap().contains(id)
+}
+
+#[test]
+fn a_note_under_a_dialog_is_not_told_yet() {
+    let (mut w, id) = window(lined_up);
+    app_mut(&mut w.h).ui.about.open = true;
+    w.h.run_plan();
+    again(&mut w);
+    assert!(kept(&w, &id));
+    app_mut(&mut w.h).ui.about.open = false;
+    w.h.run_plan();
+    assert!(w.says(LINED_UP) && !kept(&w, &id));
+}
+
+#[test]
+fn a_note_that_is_scrolled_out_is_not_told_yet() {
+    let (x, y) = (flatcraft::ui::MIN_WINDOW[0], 400.0);
+    let (mut w, id) = sized([x, y], lined_up);
+    let panels = &mut app_mut(&mut w.h).ui.prepare.panels;
+    panels.set_collapsed(flatcraft::ui::rails::SidePanel::Settings, false);
+    w.h.run_plan();
+    again(&mut w);
+    let note = w.h.query_all_by_label_contains(LINED_UP).next();
+    let at = note.map(|n| n.rect());
+    assert!(at.is_none_or(|r| r.top() > y), "{at:?}");
+    assert!(kept(&w, &id));
+    w.h.get_by_label(ui::NEW_SHEET).scroll_to_me();
+    w.h.run_plan();
+    assert!(w.says(LINED_UP) && !kept(&w, &id));
+}
+
+/// The old ticks could not be taken out of the file: it is tried again when
+/// the machines change, not in every frame and not only at the next start.
+#[cfg(unix)]
+#[test]
+fn a_note_that_could_not_be_saved_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (mut w, id) = window(lined_up);
+    rect(&w.s, "a", [150.0, 150.0, 30.0, 30.0]);
+    again(&mut w);
+    let config = w.dir.path().to_path_buf();
+    let may = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&config, mode).unwrap();
+    };
+    may(0o555);
+    crate::common::select_none(&w.s);
+    w.h.run_plan();
+    may(0o755);
+    assert!(w.says(LINED_UP) && kept(&w, &id));
+    w.h.run_plan();
+    assert!(w.says(LINED_UP) && kept(&w, &id));
+    let at = key(&w.s);
+    flatcraft_engine::earlier::set_distance(&mut w.s.lock().unwrap(), &at, 8.0).unwrap();
+    w.h.run_plan();
+    assert!(w.says(LINED_UP) && !kept(&w, &id));
+}
+
+/// Another FlatCraft crashed in a cut from before the mat was lined up: the
+/// window says that it is not ticked, once.
+#[test]
+fn coming_back_to_the_window_tells_a_crash_from_before() {
+    let (mut w, id) = window(|s, dir| {
+        let id = lined_up(s, dir);
+        new_sheet(s);
+        id
+    });
+    let text = std::fs::read_to_string(flatcraft_engine::cutlog::path(w.dir.path())).unwrap();
+    let mut entry: serde_json::Value = (text.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .find(|e: &serde_json::Value| e["id"] == id.as_str())
+        .unwrap();
+    entry["id"] = "crashed-1".into();
+    let note = json!({
+        "kind": "flatcraft-cutting",
+        "format_version": 1,
+        "run": "gone-1",
+        "entry": entry,
+        "stays": [false],
+        "start_mm": [12.0, 14.5],
+    });
+    let folder = w.dir.path().join(flatcraft_engine::begun::DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("crashed-1.json");
+    std::fs::write(&file, note.to_string()).unwrap();
+    let told = |w: &Window| {
+        let all = app(&w.h).ui.toasts.iter();
+        all.filter(|t| format!("{t:?}").contains("lined up since"))
+            .count()
+    };
+    prepare::focus_window(&mut w.h);
+    let start = std::time::Instant::now();
+    while told(&w) == 0 {
+        assert!(start.elapsed().as_secs() < 10, "it is never told");
+        w.h.step();
+    }
+    assert!(!file.exists());
+    prepare::focus_window(&mut w.h);
+    w.h.run_plan();
+    assert_eq!(told(&w), 1);
+}

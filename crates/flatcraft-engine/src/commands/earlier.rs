@@ -131,7 +131,7 @@ fn sheet_json(s: &Session, key: &SheetKey) -> Value {
         "material": material,
         "material_colour": key.colour.map(flatcraft_core::colour::to_hex),
         "ticked": look.sheet.jobs,
-        "note": look.sheet.moved.then_some(earlier::MOVED),
+        "note": (look.sheet.on && look.sheet.moved).then_some(earlier::MOVED),
         "jobs": jobs,
     })
 }

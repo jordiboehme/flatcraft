@@ -160,23 +160,26 @@ impl Cuts {
             Err(_) => return None,
         };
         let machine = all.list.into_iter().find(|m| m.id == first.machine);
-        let earlier = machine.map(|m| m.remembered.earlier);
-        let Some(earlier) = earlier.filter(|e| e.on) else {
+        let Some(machine) = machine.filter(|m| m.remembered.earlier.on) else {
             return Some(Vec::new());
         };
+        let earlier = &machine.remembered.earlier;
         // The settings only when the machine has no distance of its own. A
         // file that cannot be read counts as the defaults, as at the start.
         let between_mm = match earlier.distance_mm {
             Some(mm) => mm,
             None => (Preferences::read(config_dir).unwrap_or_default()).object_distance(),
         };
-        let today = Starts::read(at, &first.machine, &first.mat_id);
+        // What was said when it was planned stays.
+        let today = Starts::read(at, &machine, &first.mat_id)
+            .map_err(|why| say_on_stderr!("warning: the earlier cuts are not looked at: {why}"))
+            .ok()?;
         let own = start::of_job(job);
         let starts = Starts { now: own, ..today };
         let log = OnceLock::new();
         let mut around = Around::over(
             self.sheets.clone(),
-            |key| sheet_of(&earlier, key, between_mm, &starts),
+            |key| sheet_of(earlier, key, between_mm, &starts),
             |key, ticks| {
                 let look = Look {
                     key: key.clone(),

@@ -21,6 +21,7 @@ use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::earlier::around::{self, ByObject, Found, PLACE};
 use flatcraft_engine::earlier::{self as engine, Ghosts, Known, Reading, Sheet, SheetKey};
 use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::machines::Machines;
 use flatcraft_engine::session::{DocState, Session};
 use kurbo::{Point, Rect};
 use serde_json::{Value, json};
@@ -279,10 +280,13 @@ pub struct EarlierUi {
     drawn: Vec<Ready>,
     painted: PaintedFills,
     /// The sheets that were unticked because their mat was lined up again:
-    /// the note about it stays until there is something else on them.
-    lined_up: Vec<SheetKey>,
-    /// Those that could not be saved without the old ticks, once.
-    not_saved: Vec<SheetKey>,
+    /// the note about it stays until the ticks change, which were these then.
+    lined_up: Vec<(SheetKey, Vec<String>)>,
+    /// Those that could not be saved without the old ticks, with the machines
+    /// then: it is tried again once those change.
+    not_saved: Vec<(SheetKey, Machines)>,
+    /// A dialog is open: nobody reads the box under it.
+    behind: bool,
     /// The jobs whose missing tick was told, and the runner's revision then.
     told: (Vec<JobId>, Option<u64>),
 }
@@ -425,7 +429,13 @@ impl EarlierUi {
     /// The person has to know that the sheet `key` was unticked.
     fn was_lined_up(&self, s: &Session, key: &SheetKey) -> bool {
         let now = engine::sheet(s, key);
-        now.on && (now.moved || now.jobs.is_empty() && self.lined_up.contains(key))
+        now.on && (now.moved || self.is_told(key, &now.jobs))
+    }
+
+    /// It was told that `key` was unticked, and `jobs` are its ticks since.
+    fn is_told(&self, key: &SheetKey, jobs: &[String]) -> bool {
+        let mut told = self.lined_up.iter();
+        told.any(|(of, then)| of == key && then == jobs)
     }
 
     /// Tells `view` which of the `others`, with their names, were unticked too.
@@ -443,17 +453,19 @@ impl EarlierUi {
         }
     }
 
-    /// The sheet `key`, which is as `now`, still has its old ticks in the file.
+    /// The sheet `key`, which is as `now`, still has its old ticks in the file,
+    /// and they can be told and forgotten now.
     fn untold(&self, now: &Sheet, key: &SheetKey) -> bool {
-        now.on && now.moved && !self.not_saved.contains(key)
+        !self.behind && now.on && now.moved && !self.not_saved.iter().any(|(of, _)| of == key)
     }
 
-    /// The note about a mat goes once there is something else on its sheet.
+    /// The note about a mat goes once the ticks of its sheet change.
     fn follow_lined_up(&mut self, s: &Session) {
-        self.lined_up.retain(|key| {
+        self.lined_up.retain(|(key, then)| {
             let now = engine::sheet(s, key);
-            now.on && now.jobs.is_empty()
+            now.on && now.jobs == *then
         });
+        self.not_saved.retain(|(_, then)| s.machines == *then);
     }
 
     /// The person saw that `sheets` were unticked: now the old ticks go from the
@@ -466,11 +478,11 @@ impl EarlierUi {
                 continue;
             }
             if engine::forget_moved(s, key).is_err() {
-                // They count no more all the same, and the next change of the
-                // sheet tries again.
-                self.not_saved.push(key.clone());
-            } else if now.jobs.is_empty() && !self.lined_up.contains(key) {
-                self.lined_up.push(key.clone());
+                // They count no more all the same.
+                self.not_saved.push((key.clone(), s.machines.clone()));
+            } else {
+                self.lined_up.retain(|(of, _)| of != key);
+                self.lined_up.push((key.clone(), now.jobs));
             }
         }
     }
@@ -907,11 +919,13 @@ fn settings(ui: &mut Ui, about: &About<'_>, t: &Tokens, asks: &mut Vec<Ask>) {
     if picked {
         asks.push(Ask::Pick(Box::new(place.clone())));
     }
+    let mut seen = true;
     for note in sheet.lined_up_again() {
-        blocks::note(ui, &note, t.warn_text);
+        let at = blocks::note(ui, &note, t.warn_text).rect;
+        seen &= ui.is_rect_visible(at);
         ui.add_space(metrics::SPACE_4);
     }
-    if !sheet.untold.is_empty() {
+    if seen && !sheet.untold.is_empty() {
         asks.push(Ask::Told(sheet.untold.clone()));
     }
     if let Some(why) = &why {
@@ -1022,6 +1036,7 @@ impl FlatCraftApp {
         self.tell_not_ticked();
         self.set_used_ticks(ctx);
         let until = self.frame_deadline();
+        self.ui.earlier.behind = super::notices_behind(&self.ui);
         let e = &mut self.ui.earlier;
         e.follow_lined_up(&lock(&self.session));
         if ctx.input(|i| {
@@ -1039,9 +1054,9 @@ impl FlatCraftApp {
                     if let Some(at) = left {
                         // The machines file changes with it, and the next
                         // frame reads what is ticked then.
-                        let ctx = ctx.clone();
+                        let (ctx, session) = (ctx.clone(), self.session.clone());
                         let _ = (e.worker.0)(Box::new(move || {
-                            if around::take_in_left(&at) {
+                            if around::take_in_left(&session, &at) {
                                 ctx.request_repaint();
                             }
                         }));
@@ -1146,7 +1161,7 @@ impl FlatCraftApp {
             self.ui.earlier.told_moved(&mut s, sheets);
         }
         if let Ask::NewSheet(key) = &ask {
-            self.ui.earlier.lined_up.retain(|of| of != key);
+            self.ui.earlier.lined_up.retain(|(of, _)| of != key);
         }
         let done = match &ask {
             Ask::Switch(place, on) => engine::set(&mut s, &place.key, *on),

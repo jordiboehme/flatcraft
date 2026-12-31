@@ -611,6 +611,7 @@ pub(crate) fn colour(shop: &mut Shop, step: u32, colour: Option<&str>) {
 
 pub(crate) const RED: &str = "#D62828";
 pub(crate) const BLUE: &str = "#1D4ED8";
+const GREEN: &str = "#2F9E44";
 
 #[test]
 fn each_colour_is_a_sheet_of_its_own() {
@@ -1657,7 +1658,8 @@ pub(crate) fn plotter_at(s: &mut Session, at: [f64; 2]) {
 
 /// The one for the mat [`MAT`].
 pub(crate) fn mat_at(s: &mut Session, at: [f64; 2]) {
-    let plotter = s.profiles.plotter(CAMEO).unwrap();
+    let preset = s.machines.get(&key(s).machine).unwrap().profile_id.clone();
+    let plotter = s.profiles.plotter(&preset).unwrap();
     let mat = plotter.media.iter().find(|m| m.id == MAT).unwrap();
     s.profiles
         .set_mat_value(mat, MatField::Zero, Some(typed(at)))
@@ -1920,4 +1922,177 @@ fn a_sheet_that_begins_with_old_jobs_says_it_once() {
     // The sheet without a colour was not looked at yet.
     colour(&mut shop, 1, None);
     assert!(now(&shop.s).moved);
+}
+
+/// Jobs without a colour count for a sheet of every colour. The note about
+/// them comes once, not again for the next colour, and not at the next start.
+#[test]
+fn the_note_about_jobs_without_a_colour_comes_once() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    let plain = cut(&mut shop.s);
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    colour(&mut shop, 1, Some(RED));
+    assert!(now(&shop.s).moved);
+    let mut at = key(&shop.s);
+    earlier::forget_moved(&mut shop.s, &at).unwrap();
+    let mut again = restarted(&shop);
+    for next in [RED, BLUE, GREEN] {
+        colour(&mut shop, 1, Some(next));
+        assert!(!now(&shop.s).moved, "{next}");
+        at.colour = key(&shop.s).colour;
+        assert!(!earlier::sheet(&again, &at).moved, "{next}");
+    }
+    // The sheet without a colour has its own note, also after a start.
+    at.colour = None;
+    assert!(earlier::sheet(&again, &at).moved);
+    assert!(machines_text(&shop.d).contains(&plain));
+    earlier::forget_moved(&mut again, &at).unwrap();
+    assert!(!earlier::sheet(&again, &at).moved);
+    assert!(!machines_text(&shop.d).contains(&plain));
+    // What is cut without a colour now counts for all of them.
+    shop.s.follow_machines();
+    colour(&mut shop, 1, None);
+    let new = cut(&mut shop.s);
+    for next in [RED, BLUE] {
+        colour(&mut shop, 1, Some(next));
+        let sheet = now(&shop.s);
+        assert_eq!((sheet.jobs, sheet.moved), (vec![new.clone()], false));
+    }
+}
+
+/// The ticks of another colour were not looked at: they keep their note.
+#[test]
+fn a_note_told_for_one_colour_keeps_that_of_another() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    for own in [RED, BLUE] {
+        colour(&mut shop, 1, Some(own));
+        cut(&mut shop.s);
+    }
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    let blue = key(&shop.s);
+    earlier::forget_moved(&mut shop.s, &blue).unwrap();
+    assert!(!now(&shop.s).moved);
+    colour(&mut shop, 1, Some(RED));
+    assert!(now(&shop.s).moved);
+}
+
+/// A twentieth of a mm is the same start, each way.
+#[test]
+fn the_tolerance_ends_above_a_twentieth() {
+    for i in [0, 1] {
+        let mut shop = lined_up();
+        on(&mut shop.s);
+        let id = cut(&mut shop.s);
+        for (off, moved) in [(0.04, false), (-0.04, false), (0.06, true), (-0.06, true)] {
+            let mut at = [11.4, 14.8];
+            at[i] += off;
+            plotter_at(&mut shop.s, at);
+            let sheet = now(&shop.s);
+            let jobs = if moved { vec![] } else { vec![id.clone()] };
+            assert_eq!((sheet.jobs, sheet.moved), (jobs, moved), "{i} {off}");
+        }
+    }
+}
+
+/// The zero is that of one plotter: another one of the same preset lies as it
+/// did.
+#[test]
+fn another_machine_of_the_preset_keeps_its_ticks() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    cut(&mut shop.s);
+    let mut all = shop.s.machines.clone();
+    let mut cellar = all.get(&shop.kitchen).unwrap().clone();
+    cellar.id = MachineId("m-cellar".into());
+    cellar.name = "Cellar".into();
+    cellar.remembered = Default::default();
+    all.list.push(cellar.clone());
+    all.save(shop.d.config.path()).unwrap();
+    shop.s.take_machines(all);
+    let doc = shop.s.doc().id();
+    shop.s.pick_machine(doc, Some(cellar.id));
+    on(&mut shop.s);
+    let there = cut(&mut shop.s);
+    shop.s.pick_machine(doc, Some(shop.kitchen.clone()));
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    assert!(now(&shop.s).moved);
+    shop.s.pick_machine(doc, Some(MachineId("m-cellar".into())));
+    let sheet = now(&shop.s);
+    assert_eq!((sheet.jobs, sheet.moved), (vec![there], false));
+}
+
+/// The grid of the Cameo 1 starts at 9,1 in its preset, and that of an own
+/// preset where the person typed it. What 0.6.0 ticked there counts until the
+/// mat is lined up.
+#[test]
+fn ticks_of_0_6_0_begin_where_the_preset_has_the_grid() {
+    let d = dirs();
+    let s = crate::common::session(&d);
+    let cameo_1 = Shop::on(d, s, "silhouette-cameo-1", MAT);
+    let d = dirs();
+    let mut s = crate::common::session(&d);
+    let mut own = s.profiles.plotter(CAMEO).unwrap();
+    own.id = "by-hand".into();
+    own.name = "By hand".into();
+    let mat = own.media.iter_mut().find(|m| m.id == MAT).unwrap();
+    (mat.grid.origin_x_mm, mat.grid.origin_y_mm) = (14.0, 12.0);
+    mat.grid.width_mm -= 20.0;
+    mat.grid.height_mm -= 20.0;
+    s.profiles.save_user_plotter(&own, CAMEO).unwrap();
+    let by_hand = Shop::on(d, s, "by-hand", MAT);
+
+    for (mut shop, start) in [(cameo_1, [9.0, 1.0]), (by_hand, [14.0, 12.0])] {
+        shop.s.use_transports(Box::new(Ends::default()));
+        values(&mut shop, 1);
+        shop.rect("fox", [30.0, 40.0, 20.0, 10.0]);
+        on(&mut shop.s);
+        let id = cut(&mut shop.s);
+        let text: String = machines_text(&shop.d).split_whitespace().collect();
+        let [x, y] = start;
+        assert!(text.contains(&format!("start_mm=[{x:.1},{y:.1}")), "{text}");
+        as_0_6_0(&shop.d, &id);
+        shop.s.follow_machines();
+        let sheet = now(&shop.s);
+        assert_eq!((sheet.jobs, sheet.moved), (vec![id.clone()], false));
+        assert_eq!(offers(&shop.s)[0].usable, Ok(()));
+        mat_at(&mut shop.s, [12.0, 14.5]);
+        plotter_at(&mut shop.s, [11.4, 14.8]);
+        assert!(now(&shop.s).moved, "{start:?}");
+        assert_eq!(offers(&shop.s)[0].usable, Err(earlier::BEFORE.into()));
+    }
+}
+
+/// Nobody can say whether the mat was lined up: that is not the same as "it
+/// was not".
+#[test]
+fn a_job_whose_mat_cannot_be_checked_is_not_ticked() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    let mats = shop.d.config.path().join(flatcraft_device::MATS_FILE);
+    let good = std::fs::read(&mats).unwrap();
+    std::fs::write(&mats, "mat = 3").unwrap();
+    let view = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
+    assert_eq!(view.state, JobState::Done);
+    let why = view.not_ticked.unwrap();
+    assert!(why.contains("could not check"), "{why}");
+    shop.s.follow_tools();
+    assert_eq!(now(&shop.s).jobs, NOTHING);
+    std::fs::write(&mats, good).unwrap();
+    let id = cut(&mut shop.s);
+    assert_eq!(now(&shop.s).jobs, [id]);
+}
+
+#[test]
+fn there_is_no_note_while_it_is_off() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    cut(&mut shop.s);
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    let at = key(&shop.s);
+    earlier::set(&mut shop.s, &at, false).unwrap();
+    for text in told(&mut shop.s) {
+        assert!(!text.contains(earlier::MOVED), "{text}");
+    }
 }

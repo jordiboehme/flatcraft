@@ -492,6 +492,9 @@ pub struct JobRunner {
     /// How often a job changed what `machines.toml` says of a machine
     /// ([`JobRunner::tools_put_in`]).
     tools_put_in: std::sync::atomic::AtomicU64,
+    /// What a cut that nobody saw the end of leaves to say
+    /// ([`JobRunner::tell_begun`]).
+    begun_told: Mutex<Option<String>>,
     /// The clock of the time left ([`JobRunner::set_clock`]).
     clock: Mutex<Clock>,
     /// Says that this FlatCraft is still there, for the notes of the jobs it
@@ -647,6 +650,7 @@ impl JobRunner {
             folders,
             byte_log: Arc::default(),
             tools_put_in: std::sync::atomic::AtomicU64::new(0),
+            begun_told: Mutex::default(),
             clock: Mutex::new(Arc::new(Instant::now)),
             run_lock: Mutex::default(),
             me: me.clone(),
@@ -1374,6 +1378,22 @@ impl JobRunner {
         self.tools_put_in.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Keeps what [`begun`] has to say until the window shows it
+    /// ([`crate::session::Session::take_prefs_warning`]).
+    pub(crate) fn tell_begun(&self, told: Option<String>) {
+        let Some(new) = told else { return };
+        let mut all = self.begun_told.lock().unwrap_or_else(|e| e.into_inner());
+        *all = Some(match all.take() {
+            Some(before) => format!("{before}\n{new}"),
+            None => new,
+        });
+    }
+
+    pub(crate) fn take_begun_told(&self) -> Option<String> {
+        let mut all = self.begun_told.lock().unwrap_or_else(|e| e.into_inner());
+        all.take()
+    }
+
     /// Whether job `id` may be paused: not a job on a USB plotter
     /// ([`PAUSE_WAITS`]). For a job that is not there it says yes; the
     /// pause then does nothing.
@@ -2039,9 +2059,13 @@ impl JobRunner {
         let ahead = || {
             let dir = self.folders.as_ref().filter(|_| i == 0 && !folder)?;
             // Another FlatCraft may have crashed in the middle of a cut.
-            if knife_on_mat && begun::take_in_more(dir) {
-                self.tools_put_in
-                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+            if knife_on_mat {
+                let more = begun::take_in_more(dir);
+                self.tell_begun(more.told);
+                if more.any {
+                    self.tools_put_in
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
             }
             Ahead::now(job, dir)
         };
