@@ -482,7 +482,8 @@ fn broken_off_of(
     step_until(&mut w.h, "the ticks are back", |h| {
         notes(h, "ticked again") == 1
     });
-    steps(&mut w.h, 5);
+    // Until the list is on the disk, too.
+    w.h.run_plan();
     let entry = runner.get(id).unwrap().cut_log_entry.unwrap();
     (w, hold, entry)
 }
@@ -516,7 +517,8 @@ fn runs_to_its_end(w: &mut Window, id: JobId) {
     step_until(&mut w.h, "the job is done", |_| {
         runner.get(id).unwrap().state == JobState::Done
     });
-    steps(&mut w.h, 5);
+    // Until the list is on the disk, too.
+    w.h.run_plan();
 }
 
 /// Its pieces are back on the list. Cut by "Run it again" they must not be
